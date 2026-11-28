@@ -1,0 +1,31 @@
+==================
+Unsafe rev fn with custom adj and ctrl clauses
+==================
+
+unsafe rev fn custom_u(q: mut Qubit) adj = custom_u_adj, ctrl = custom_u_ctrl {
+    q.s()
+}
+
+---
+
+(source_file
+  (function_item
+    (modifier)
+    (modifier)
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (reference_type
+          (type_path
+            (type_identifier)))))
+    (rev_clauses
+      (rev_clause
+        target: (identifier))
+      (rev_clause
+        target: (identifier)))
+    body: (block
+      (method_call_expression
+        receiver: (identifier)
+        method: (method_identifier)
+        arguments: (arguments)))))

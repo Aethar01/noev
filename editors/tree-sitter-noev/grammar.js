@@ -226,6 +226,20 @@ module.exports = grammar({
         field('parameters', $.parameters),
         optional(seq('->', field('return_type', $._type))),
         optional($.where_clause),
+        optional($.rev_clauses),
+      ),
+
+    rev_clauses: ($) =>
+      seq(
+        $.rev_clause,
+        repeat(seq(optional(','), $.rev_clause)),
+      ),
+
+    rev_clause: ($) =>
+      seq(
+        field('kind', choice('adj', 'ctrl')),
+        '=',
+        field('target', $.identifier),
       ),
 
     function_signature_item: ($) => $._function_signature,

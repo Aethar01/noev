@@ -77,6 +77,11 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
         while let Some((f, args, slot)) = instances.pending.pop() {
             let arg_names: Vec<String> = args.iter().map(|&t| types.display(t, syntax)).collect();
             let name = format!("{}<{}>", fn_name(syntax, typed, f), arg_names.join(", "));
+            let info = &circuits.fns[f.index()];
+            let is_candidate = info.unknown_trait
+                && info.feedback_unsupported.is_none()
+                && info.releases.is_none()
+                && info.inspects.is_none();
             let shared = Shared {
                 types: &mut types,
                 circuits,
@@ -87,6 +92,11 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
             let mut function = Builder::new(syntax, typed, shared, source, f, name, args).build();
             function.sampled = circuits.fns[f.index()].sampled();
             runs[slot] = function;
+            if is_candidate {
+                instances
+                    .monomorph_candidates
+                    .push(FuncId(first_run + slot as u32));
+            }
         }
         while let Some((cid, args, call_kind, slot)) = instances.closure_pending.pop() {
             let shared = Shared {
@@ -101,6 +111,7 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
         }
     }
     functions.extend(runs);
+    refine_monomorph_sampled(&mut functions, &instances.monomorph_candidates);
     // Instances of generic types are named with their arguments: `Pair<Int, Bit>`.
     let struct_names = types
         .structs
@@ -212,6 +223,94 @@ fn fn_name(syntax: &Ast, typed: &Typed, f: ast::FnId) -> String {
     name
 }
 
+/// Per-monomorphisation circuit refinement (`spec/types.md` §6): promotes lowered generic
+/// copies and `sample` runs whose only circuit obstacle was an un-monomorphised trait call
+/// when every concrete callee in the monomorphised IR is circuit-compatible.
+fn refine_monomorph_sampled(functions: &mut [Function], candidates: &[FuncId]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let has_quantum_op = |func: &Function| -> bool {
+        func.blocks.iter().any(|bb| {
+            bb.stmts.iter().any(|s| {
+                matches!(
+                    s,
+                    Stmt::Alloc { .. }
+                        | Stmt::Gate { .. }
+                        | Stmt::Measure { .. }
+                        | Stmt::MeasureReset { .. }
+                        | Stmt::Reset { .. }
+                        | Stmt::Release { .. }
+                        | Stmt::IntoZ { .. }
+                        | Stmt::CtrlPush { .. }
+                        | Stmt::AdjStart
+                        | Stmt::WithStart
+                        | Stmt::Qasm { .. }
+                )
+            })
+        })
+    };
+    let has_disallowed_op = |func: &Function| -> bool {
+        func.extern_kind != ExternKind::None
+            || func.blocks.iter().any(|bb| {
+                matches!(bb.term, Terminator::CallIndirect { .. })
+                    || bb.stmts.iter().any(|s| match s {
+                        Stmt::Release { .. } | Stmt::Print { .. } => true,
+                        Stmt::Assign(_, Rvalue::Amplitudes(_)) => true,
+                        _ => false,
+                    })
+            })
+    };
+    // Propagate quantumness across concrete calls.
+    let mut is_quantum: Vec<bool> = functions.iter().map(has_quantum_op).collect();
+    let mut disallowed: Vec<bool> = functions.iter().map(has_disallowed_op).collect();
+    for _ in 0..=functions.len() {
+        let mut changed = false;
+        for (i, func) in functions.iter().enumerate() {
+            for bb in &func.blocks {
+                if let Terminator::Call { func: callee, .. } = bb.term {
+                    let c = callee.index();
+                    if is_quantum[c] && !is_quantum[i] {
+                        is_quantum[i] = true;
+                        changed = true;
+                    }
+                    if disallowed[c] && !disallowed[i] {
+                        disallowed[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Promote candidates whose concrete calls are all pure-classical or already `sampled`.
+    loop {
+        let mut changed = false;
+        for &fid in candidates {
+            let idx = fid.index();
+            if functions[idx].sampled || !is_quantum[idx] || disallowed[idx] {
+                continue;
+            }
+            let ok = functions[idx].blocks.iter().all(|bb| match bb.term {
+                Terminator::Call { func: callee, .. } => {
+                    let c = callee.index();
+                    !disallowed[c] && (!is_quantum[c] || functions[c].sampled)
+                }
+                _ => true,
+            });
+            if ok {
+                functions[idx].sampled = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// A function that is never called: a generic function's own slot, or one a copy fills in.
 fn stub(name: String, span: Span) -> Function {
     Function {
@@ -243,6 +342,9 @@ struct Instances {
     closure_ids: noev_syntax::FxHashMap<(ExprId, Vec<Ty>, FnKind), FuncId>,
     /// Closures asked for and not lowered yet.
     closure_pending: Vec<(ExprId, Vec<Ty>, FnKind, usize)>,
+    /// Lowered functions/runs that only failed circuit analysis due to an un-monomorphised
+    /// trait call and can be promoted to `sampled = true` once concrete callees are known.
+    monomorph_candidates: Vec<FuncId>,
 }
 
 /// One label of a ket or bra: fixed, or a computed value (`spec/types.md` §3).
@@ -293,6 +395,8 @@ struct Builder<'a> {
     moved: Vec<(LocalId, Vec<u32>)>,
     /// Nesting depth inside the `with` part of `with`/`do`.
     in_with_block: u32,
+    /// Enclosing `ctrl` frames `(controls, negated)` for custom `ctrl = fn` dispatch.
+    ctrl_stack: Vec<(Vec<Place>, Vec<Place>)>,
     /// Whether control has left the current block via `return`, `break` or `continue`.
     diverged: bool,
     /// The span of the expression being lowered.
@@ -487,6 +591,7 @@ impl<'a> Builder<'a> {
             linear_scope: Vec::new(),
             moved: Vec::new(),
             in_with_block: 0,
+            ctrl_stack: Vec::new(),
             diverged: false,
             span: Span::default(),
         };
@@ -533,17 +638,23 @@ impl<'a> Builder<'a> {
         // A run in a copy of a generic function is part of the copy.
         builder.params = params;
         builder.args = args;
-        builder.function.sampled = self.circuits.runs[&id].sampled();
+        let run_info = &self.circuits.runs[&id];
+        let is_candidate = run_info.unknown_trait
+            && run_info.feedback_unsupported.is_none()
+            && run_info.releases.is_none()
+            && run_info.inspects.is_none();
+        builder.function.sampled = run_info.sampled();
         for &local in &captures {
             builder.declare(local);
             builder.function.params += 1;
         }
         let function = builder.build();
         self.runs.push(function);
-        (
-            FuncId(self.first_run + self.runs.len() as u32 - 1),
-            captures,
-        )
+        let fid = FuncId(self.first_run + self.runs.len() as u32 - 1);
+        if is_candidate {
+            self.instances.monomorph_candidates.push(fid);
+        }
+        (fid, captures)
     }
 
     /// The locals declared before `first` that a block mentions, nested runs included.
@@ -2414,10 +2525,12 @@ impl Builder<'_> {
                     places.push(place);
                 }
                 self.push(Stmt::CtrlPush {
-                    controls: places,
-                    negated,
+                    controls: places.clone(),
+                    negated: negated.clone(),
                 });
+                self.ctrl_stack.push((places, negated));
                 self.block_into(body, None);
+                self.ctrl_stack.pop();
                 self.push(Stmt::CtrlPop);
             }
         }
@@ -2840,17 +2953,70 @@ impl Builder<'_> {
                     self.temp(ty)
                 });
                 let next = self.new_block();
-                let func = self.func(f, id);
-                self.terminate_into(
-                    Terminator::Call {
-                        func,
-                        args: ops,
-                        dest,
-                        adjoint,
+                // Custom adjoint (`unsafe rev fn f(...) adj = inv`) replaces `adj f(...)` directly.
+                if adjoint
+                    && let Some(inv) = self.typed.fns[f.index()].adj_fn
+                {
+                    let func = FuncId(inv.index() as u32);
+                    self.terminate_into(
+                        Terminator::Call {
+                            func,
+                            args: ops,
+                            dest,
+                            adjoint: false,
+                            next,
+                        },
                         next,
-                    },
-                    next,
-                );
+                    );
+                } else if !adjoint
+                    && let Some(cfn) = self.typed.fns[f.index()].ctrl_fn
+                    && self.ctrl_stack.len() == 1
+                    && self.ctrl_stack[0].0.len() == 1
+                    && self.ctrl_stack[0].1.is_empty()
+                {
+                    // Custom single-control (`unsafe rev fn f(...) ctrl = cfn`).
+                    let ctrl_place = self.ctrl_stack[0].0[0].clone();
+                    self.push(Stmt::CtrlPop);
+                    let ref_qubit = self.types.reference(false, Ty::QUBIT);
+                    let ctrl_ref = self.temp(ref_qubit);
+                    self.assign(
+                        ctrl_ref.clone(),
+                        Rvalue::Ref {
+                            mutable: false,
+                            place: ctrl_place.clone(),
+                        },
+                    );
+                    let mut ctrl_ops = Vec::with_capacity(1 + ops.len());
+                    ctrl_ops.push(Operand::Copy(ctrl_ref));
+                    ctrl_ops.extend(ops);
+                    let func = FuncId(cfn.index() as u32);
+                    self.terminate_into(
+                        Terminator::Call {
+                            func,
+                            args: ctrl_ops,
+                            dest,
+                            adjoint: false,
+                            next,
+                        },
+                        next,
+                    );
+                    self.push(Stmt::CtrlPush {
+                        controls: vec![ctrl_place],
+                        negated: Vec::new(),
+                    });
+                } else {
+                    let func = self.func(f, id);
+                    self.terminate_into(
+                        Terminator::Call {
+                            func,
+                            args: ops,
+                            dest,
+                            adjoint,
+                            next,
+                        },
+                        next,
+                    );
+                }
             }
             Callee::FnPtr => {
                 let ExprKind::Call {

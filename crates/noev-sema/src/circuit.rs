@@ -67,6 +67,9 @@ pub struct CircuitInfo {
     /// Where it reads amplitudes (itself or through a call): only a simulator running gate
     /// by gate can show them, so such runs are not sampled from one simulation either.
     pub inspects: Option<Span>,
+    /// True when `not_circuit` was set solely due to calling an un-monomorphised trait
+    /// function whose concrete `impl` may still compile as a circuit after monomorphisation.
+    pub unknown_trait: bool,
 }
 
 impl CircuitInfo {
@@ -1545,6 +1548,9 @@ impl<'a> Walker<'a> {
                 let why = format!(
                     "it calls `{name}`, a trait's function not declared `rev fn` whose `impl`s are not known here, so it may measure"
                 );
+                if self.info.not_circuit.is_none() {
+                    self.info.unknown_trait = true;
+                }
                 self.not_circuit(ast.expr(id).span, why);
                 any
             }
@@ -1562,6 +1568,9 @@ impl<'a> Walker<'a> {
                 // What happens inside the call is part of this run.
                 let inner = given.unwrap_or(&self.cx.fns[f.index()]);
                 if let Some((span, why)) = &inner.not_circuit {
+                    if self.info.not_circuit.is_none() && inner.unknown_trait {
+                        self.info.unknown_trait = true;
+                    }
                     // Name the function where it happens, once.
                     let why = if why.starts_with("in `") {
                         why.clone()

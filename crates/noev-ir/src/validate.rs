@@ -368,4 +368,27 @@ fn bell_pair() -> (Bit, Bit) {
         }
         assert!(count > 0);
     }
+
+    #[test]
+    fn monomorph_circuit_promotion() {
+        let program = lower_source(
+            "trait Op { fn apply(ref self, q: mut Qubit) }\n\
+             struct Flip {}\n\
+             impl Op for Flip { fn apply(ref self, q: mut Qubit) { q.x() } }\n\
+             fn run<O: Op>(o: ref O) -> Bit { let mut q = |0>; o.apply(mut q); mv q.measure() }\n\
+             fn main() { let f = Flip {}; let _ = sample 10 { run(ref f) } }\n",
+        );
+        let run_flip = program
+            .functions
+            .iter()
+            .find(|f| f.name == "run<Flip>")
+            .expect("monomorphised run<Flip>");
+        assert!(run_flip.sampled, "run<Flip> should be promoted to a circuit");
+        let sample_fn = program
+            .functions
+            .iter()
+            .find(|f| f.name.contains("sample"))
+            .expect("sample function");
+        assert!(sample_fn.sampled, "sample run should be promoted to a circuit");
+    }
 }

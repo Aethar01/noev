@@ -1,0 +1,24 @@
+fn inv_fn(q: mut Qubit) {
+    adj q.s()
+}
+
+fn ctrl_fn(c: ref Qubit, q: mut Qubit) {
+    ctrl c { q.s() }
+}
+
+unsafe rev fn my_phase(q: mut Qubit) adj = inv_fn, ctrl = ctrl_fn {
+    q.s()
+}
+
+rev fn use_in_rev(q: mut Qubit) {
+    unsafe {
+        my_phase(mut q)
+        adj my_phase(mut q)
+    }
+}
+
+fn main() {
+    let mut q = |+>
+    use_in_rev(mut q)
+    let _ = mv q.measure()
+}

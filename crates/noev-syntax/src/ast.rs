@@ -827,6 +827,8 @@ impl Ast {
             }),
             params: List::EMPTY,
             ret: Some(ret),
+            adj_fn: None,
+            ctrl_fn: None,
             body: None,
             span: at,
         });
@@ -1826,6 +1828,10 @@ pub struct FnDecl {
     pub params: List<Param>,
     /// The return type, if not `()`.
     pub ret: Option<TypeId>,
+    /// Optional custom adjoint function (`adj = inv_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
+    pub adj_fn: Option<(Symbol, Span)>,
+    /// Optional custom controlled function (`ctrl = ctrl_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
+    pub ctrl_fn: Option<(Symbol, Span)>,
     /// The body. Only trait, host `extern fn`, and `extern "C"` import declarations may omit it.
     pub body: Option<BlockId>,
     /// The whole declaration.

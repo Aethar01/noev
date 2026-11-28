@@ -2402,7 +2402,9 @@ impl Owner<'_> {
                 self.facts.push(fact);
             }
         }
-        if info.sig.reversible == Reversible::Yes {
+        // `unsafe rev fn` vouches that its net operation is reversible (e.g. measurement-based
+        // uncomputation), so its own body is not checked for N013.
+        if info.sig.reversible == Reversible::Yes && !info.sig.is_unsafe {
             self.reversible.push(self.order);
         }
         let use_ = if info.sig.ret == Ty::UNIT {

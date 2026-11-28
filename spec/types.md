@@ -607,10 +607,9 @@ results of many runs.
 Generic code is **monomorphised**: compiled once for each combination of type and size
 arguments it is used with. Circuits need concrete sizes, a target's checks need exact qubit
 counts, and native code needs concrete types. Types and ownership are checked once, on the
-generic body; circuits are found, and code is generated, for each copy. (For now circuits are
-found once, on the generic body, and a run that calls a trait's function not declared
-`rev fn` through a bound runs shot by shot, since what its `impl`s do is not looked at
-there; a `rev` one cannot measure, so it keeps a run a circuit.)
+generic body; circuits are analysed per monomorphised copy and code is generated for each
+copy, so a generic run that calls a trait function whose concrete `impl` only applies gates
+(without breaking circuit rules) compiles as a circuit rather than running shot by shot.
 
 ### `impl Trait` and closures
 

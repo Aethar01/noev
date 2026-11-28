@@ -737,6 +737,34 @@ impl Parser<'_> {
             self.ty()
         });
         generics.wheres = self.where_clause();
+        let mut adj_fn = None;
+        let mut ctrl_fn = None;
+        loop {
+            if self.nth_is_word(0, "adj") && self.nth(1).kind == TokenKind::Eq {
+                let clause_span = self.bump().span;
+                self.bump(); // `=`
+                let (target, tspan) = self.name("an adjoint function name");
+                adj_fn = Some((target, clause_span.to(tspan)));
+                self.eat(TokenKind::Comma);
+            } else if self.nth_is_word(0, "ctrl") && self.nth(1).kind == TokenKind::Eq {
+                let clause_span = self.bump().span;
+                self.bump(); // `=`
+                let (target, tspan) = self.name("a controlled function name");
+                ctrl_fn = Some((target, clause_span.to(tspan)));
+                self.eat(TokenKind::Comma);
+            } else {
+                break;
+            }
+        }
+        if (adj_fn.is_some() || ctrl_fn.is_some()) && !(is_unsafe && is_rev) {
+            let clause_span = adj_fn
+                .or(ctrl_fn)
+                .map_or(name_span, |(_, s)| s);
+            self.error(
+                clause_span,
+                "custom `adj` or `ctrl` clauses are only allowed on `unsafe rev fn`",
+            );
+        }
         let body = if needs_body || self.at(TokenKind::LBrace) {
             self.skip_newlines();
             Some(self.block())
@@ -757,6 +785,8 @@ impl Parser<'_> {
             receiver,
             params,
             ret,
+            adj_fn,
+            ctrl_fn,
             body,
             span,
         })

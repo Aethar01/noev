@@ -331,6 +331,10 @@ pub struct FnInfo {
     /// explicit `[…]` annotations or by library/trait elision; `None` when inferred from the
     /// function's body by the ownership checker.
     pub return_borrows: Option<Vec<BorrowSource>>,
+    /// Custom adjoint function (`adj = inv_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
+    pub adj_fn: Option<FnId>,
+    /// Custom single-control function (`ctrl = ctrl_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
+    pub ctrl_fn: Option<FnId>,
 }
 
 /// How a closure captures an outer local variable (`spec/types.md` §6).
@@ -1081,6 +1085,8 @@ impl<'a> Checker<'a> {
                 generics: Vec::new(),
                 self_ty: None,
                 return_borrows: None,
+                adj_fn: None,
+                ctrl_fn: None,
             })
             .collect();
 
@@ -1316,6 +1322,7 @@ impl<'a> Checker<'a> {
         self.t.types.refill_instances();
         self.impl_assoc.clear();
         self.resolve_all_fn_borrows();
+        self.resolve_rev_clauses();
         self.check_extern_fns();
         for index in 0..self.t.impls.len() {
             self.check_impl(index);
@@ -2219,6 +2226,73 @@ impl<'a> Checker<'a> {
 
     /// Checks `extern` host functions, `extern "C"` imports/exports, and `extern "C" struct`
     /// definitions (`spec/interop.md` §1–4).
+    /// Resolves and type-checks `adj = inv_fn` and `ctrl = ctrl_fn` clauses on
+    /// `unsafe rev fn` declarations (`spec/ownership.md` §11).
+    fn resolve_rev_clauses(&mut self) {
+        let ast = self.ast;
+        for index in 0..ast.all_fns().len() {
+            let decl = *ast.function(FnId::from_index(index));
+            if decl.adj_fn.is_none() && decl.ctrl_fn.is_none() {
+                continue;
+            }
+            self.module = self.t.fn_modules[index];
+            let sig = self.t.fns[index].sig.clone();
+            if let Some((adj_sym, span)) = decl.adj_fn {
+                match self.path_fn(None, adj_sym, span) {
+                    Ok(Some(FnRef::Fn(inv))) => {
+                        let inv_sig = &self.t.fns[inv.index()].sig;
+                        if inv_sig.params != sig.params || inv_sig.ret != sig.ret {
+                            let name = self.name(adj_sym).to_string();
+                            self.error(
+                                span,
+                                format!(
+                                    "custom adjoint `{name}` must have the same parameter and return types as `{}`",
+                                    self.name(decl.name)
+                                ),
+                            );
+                        } else {
+                            self.t.fns[index].adj_fn = Some(inv);
+                        }
+                    }
+                    _ => {
+                        let name = self.name(adj_sym).to_string();
+                        self.error(span, format!("cannot find custom adjoint function `{name}`"));
+                    }
+                }
+            }
+            if let Some((ctrl_sym, span)) = decl.ctrl_fn {
+                match self.path_fn(None, ctrl_sym, span) {
+                    Ok(Some(FnRef::Fn(cfn))) => {
+                        let ref_qubit = self.t.types.reference(false, Ty::QUBIT);
+                        let mut expected_params = Vec::with_capacity(1 + sig.params.len());
+                        expected_params.push(ref_qubit);
+                        expected_params.extend_from_slice(&sig.params);
+                        let cfn_sig = &self.t.fns[cfn.index()].sig;
+                        if cfn_sig.params != expected_params || cfn_sig.ret != sig.ret {
+                            let name = self.name(ctrl_sym).to_string();
+                            self.error(
+                                span,
+                                format!(
+                                    "custom controlled function `{name}` must take `(ref Qubit, …)` matching `{}`",
+                                    self.name(decl.name)
+                                ),
+                            );
+                        } else {
+                            self.t.fns[index].ctrl_fn = Some(cfn);
+                        }
+                    }
+                    _ => {
+                        let name = self.name(ctrl_sym).to_string();
+                        self.error(
+                            span,
+                            format!("cannot find custom controlled function `{name}`"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn check_extern_fns(&mut self) {
         self.check_extern_c_structs();
         let count = self.ast.all_fns().len();
