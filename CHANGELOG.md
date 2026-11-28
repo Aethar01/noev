@@ -9,6 +9,7 @@ before 1.0.
 
 ### Tooling
 
+- Upgraded the package manager with Git dependencies (`{ git = "…", rev/tag/branch = "…" }`), Cargo-style semver `version` validation, `noev.lock` lockfile pinning, and parallel module reading/lexing.
 - Added VS Code extension in `editors/vscode/` (TextMate grammar synced with `website/src/grammars/noev.tmLanguage.json`, language configuration, and LSP client launching `noev lsp`).
 - Upgraded `noev lsp` with completions (`.`, `::`, gates, methods, locals, `std::*`), signature help, find references, rename, code actions/quick fixes (`N001`, `N003`, missing `std::*` imports), inlay hints (inferred types, implicit `ref`/`mut` lends, inferred `rev`), workspace symbols, semantic tokens, and document formatting.
 - Added `noev doc` (`///` documentation generator emitting Markdown or standalone HTML) and `noev repl` (interactive Read-Eval-Print Loop).

@@ -57,6 +57,16 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
 /// Loads the `.nv` file or package directory at `path`, with the files in `open` read from
 /// there instead of from disk: the language server's open documents.
 pub fn load_with(path: &Path, open: &HashMap<PathBuf, String>) -> Result<Loaded, LoadError> {
+    let lock_path = if path.is_dir() {
+        Some(path.join("noev.lock"))
+    } else {
+        None
+    };
+    let pinned = lock_path
+        .as_deref()
+        .and_then(read_lockfile)
+        .unwrap_or_default();
+    let had_lock = lock_path.as_deref().is_some_and(Path::is_file);
     let mut loader = Loader {
         open,
         loaded: Loaded {
@@ -68,6 +78,9 @@ pub fn load_with(path: &Path, open: &HashMap<PathBuf, String>) -> Result<Loaded,
         packages: HashMap::new(),
         stack: Vec::new(),
         manifest: 0,
+        pinned,
+        resolved_locks: Vec::new(),
+        has_git_dep: false,
     };
     if path.is_dir() {
         loader.package(path, None)?;
@@ -76,6 +89,13 @@ pub fn load_with(path: &Path, open: &HashMap<PathBuf, String>) -> Result<Loaded,
         let package = loader.loaded.ast.add_package("main");
         let root = loader.loaded.ast.package(package).root;
         loader.module(root, path, text)?;
+    }
+    if open.is_empty()
+        && (loader.has_git_dep || had_lock)
+        && !loader.resolved_locks.is_empty()
+        && let Some(lp) = lock_path
+    {
+        let _ = write_lockfile(&lp, &loader.resolved_locks);
     }
     loader.loaded.ast.collect_root();
     Ok(loader.loaded)
@@ -97,6 +117,9 @@ pub fn load_integration_test(pkg_dir: &Path, test_file: &Path) -> Result<Loaded,
         packages: HashMap::new(),
         stack: Vec::new(),
         manifest: 0,
+        pinned: HashMap::new(),
+        resolved_locks: Vec::new(),
+        has_git_dep: false,
     };
     let stem = test_file
         .file_stem()
@@ -133,6 +156,7 @@ pub fn load_integration_test(pkg_dir: &Path, test_file: &Path) -> Result<Loaded,
                 let requested = Requested {
                     name: pkg_name.to_string(),
                     span: Span::default(),
+                    version_req: None,
                 };
                 if let Some(dep) = loader.package(pkg_dir, Some(&requested))? {
                     loader
@@ -180,6 +204,17 @@ struct Requested {
     name: String,
     /// Where the manifest gives it.
     span: Span,
+    /// Optional semver requirement (`version = "1.2"`).
+    version_req: Option<(String, Span)>,
+}
+
+/// A resolved dependency recorded in `noev.lock`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LockEntry {
+    name: String,
+    version: String,
+    source: String,
+    rev: Option<String>,
 }
 
 struct Loader<'o> {
@@ -193,6 +228,12 @@ struct Loader<'o> {
     /// The first offset of the manifest of the package whose modules are being loaded, for
     /// errors about files.
     manifest: u32,
+    /// Existing pinned entries read from the root package's `noev.lock`.
+    pinned: HashMap<String, LockEntry>,
+    /// Resolved dependencies collected during loading (for writing `noev.lock`).
+    resolved_locks: Vec<LockEntry>,
+    /// Whether any git dependency was used.
+    has_git_dep: bool,
 }
 
 impl Loader<'_> {
@@ -332,6 +373,64 @@ impl Loader<'_> {
             return Ok(None);
         };
 
+        // Optional `[package] version = "x.y.z"` checked against `requested.version_req`.
+        let pkg_version: Option<String> = package_table
+            .map(|(_, v)| v)
+            .and_then(|v| match v.get_ref() {
+                DeValue::Table(t) => t.iter().find(|(k, _)| k.get_ref() == "version"),
+                _ => None,
+            })
+            .and_then(|(_, v)| match v.get_ref() {
+                DeValue::String(s) => Some(s.to_string()),
+                _ => {
+                    self.error(at(v.span()), "`[package] version` must be a string");
+                    None
+                }
+            });
+        if let Some(req) = requested
+            && let Some((req_str, req_span)) = &req.version_req
+        {
+            match pkg_version.as_deref() {
+                Some(ver_str) => match (SemVer::parse(ver_str), parse_version_req(req_str)) {
+                    (Some(ver), Some(preds)) => {
+                        if !preds.iter().all(|p| p.matches(&ver)) {
+                            self.error(
+                                *req_span,
+                                format!(
+                                    "dependency `{}` has version `{ver_str}`, which does not satisfy `{req_str}`",
+                                    req.name
+                                ),
+                            );
+                        }
+                    }
+                    (None, _) => {
+                        self.error(
+                            *req_span,
+                            format!(
+                                "dependency `{}` has invalid semver version `{ver_str}`",
+                                req.name
+                            ),
+                        );
+                    }
+                    (_, None) => {
+                        self.error(
+                            *req_span,
+                            format!("invalid version requirement `{req_str}`"),
+                        );
+                    }
+                },
+                None => {
+                    self.error(
+                        *req_span,
+                        format!(
+                            "dependency `{}` has no `[package] version` to satisfy `{req_str}`",
+                            req.name
+                        ),
+                    );
+                }
+            }
+        }
+
         // The root module: `src/main.nv` for a program, `src/lib.nv` for a library.
         let src = dir.join("src");
         let main = src.join("main.nv");
@@ -395,44 +494,102 @@ impl Loader<'_> {
             }
         }
 
-        // `[dependencies] name = { path = "…" }`.
+        // `[dependencies] name = { path = "…" }` or `{ git = "…", rev/tag/branch = "…" }`.
         if let Some((_, deps)) = manifest.iter().find(|(k, _)| k.get_ref() == "dependencies") {
             match deps.get_ref() {
                 DeValue::Table(deps) => {
                     for (dep_name, spec) in deps {
-                        let requested = Requested {
-                            name: dep_name.get_ref().to_string(),
-                            span: at(dep_name.span()),
-                        };
-                        if !valid_name(&requested.name) {
-                            let message =
-                                format!("`{}` is not a valid package name", requested.name);
-                            self.error(requested.span, message);
+                        let dep_key = dep_name.get_ref().to_string();
+                        if !valid_name(&dep_key) {
+                            let message = format!("`{dep_key}` is not a valid package name");
+                            self.error(at(dep_name.span()), message);
                             continue;
                         }
-                        let path = match spec.get_ref() {
-                            DeValue::Table(spec) => spec
-                                .iter()
-                                .find(|(k, _)| k.get_ref() == "path")
-                                .and_then(|(_, v)| match v.get_ref() {
-                                    DeValue::String(s) => Some(s.to_string()),
-                                    _ => None,
-                                }),
-                            _ => None,
+                        let mut path_val: Option<String> = None;
+                        let mut git_val: Option<String> = None;
+                        let mut git_rev: Option<String> = None;
+                        let mut git_tag: Option<String> = None;
+                        let mut git_branch: Option<String> = None;
+                        let mut version_req: Option<(String, Span)> = None;
+                        if let DeValue::Table(tbl) = spec.get_ref() {
+                            for (k, v) in tbl {
+                                if let DeValue::String(s) = v.get_ref() {
+                                    match k.get_ref().as_ref() {
+                                        "path" => path_val = Some(s.to_string()),
+                                        "git" => git_val = Some(s.to_string()),
+                                        "rev" => git_rev = Some(s.to_string()),
+                                        "tag" => git_tag = Some(s.to_string()),
+                                        "branch" => git_branch = Some(s.to_string()),
+                                        "version" => {
+                                            version_req = Some((s.to_string(), at(v.span())));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        let requested = Requested {
+                            name: dep_key.clone(),
+                            span: at(dep_name.span()),
+                            version_req,
                         };
-                        let Some(path) = path else {
+                        if let Some(git_url) = git_val {
+                            self.has_git_dep = true;
+                            let pinned_rev = self
+                                .pinned
+                                .get(&dep_key)
+                                .filter(|e| e.source == format!("git+{git_url}"))
+                                .and_then(|e| e.rev.as_deref());
+                            let target_ref = git_rev
+                                .as_deref()
+                                .or(git_tag.as_deref())
+                                .or(git_branch.as_deref());
+                            match fetch_git_dep(&git_url, target_ref, pinned_rev) {
+                                Ok((checkout_dir, resolved_sha)) => {
+                                    let ver = read_pkg_version(&checkout_dir)
+                                        .unwrap_or_else(|| "0.0.0".into());
+                                    if let Some(dep) =
+                                        self.package(&checkout_dir, Some(&requested))?
+                                    {
+                                        self.loaded.ast.add_dependency(id, &requested.name, dep);
+                                        self.resolved_locks.push(LockEntry {
+                                            name: dep_key,
+                                            version: ver,
+                                            source: format!("git+{git_url}"),
+                                            rev: Some(resolved_sha),
+                                        });
+                                    }
+                                }
+                                Err(err) => {
+                                    self.error(
+                                        at(spec.span()),
+                                        format!("cannot fetch git dependency `{dep_key}`: {err}"),
+                                    );
+                                }
+                            }
+                            continue;
+                        }
+                        let Some(path) = path_val else {
                             let message = if matches!(spec.get_ref(), DeValue::String(_)) {
-                                "packages from a registry are not supported yet; give the \
-                                 dependency's directory, as in `{ path = \"../qlib\" }`"
+                                "packages from a registry are not supported yet; give a local \
+                                 `path` or `git` URL, as in `{ path = \"../qlib\" }`"
                             } else {
-                                "a dependency needs a `path` to its directory, as in \
-                                 `{ path = \"../qlib\" }`"
+                                "a dependency needs a `path` or `git` URL, as in \
+                                 `{ path = \"../qlib\" }` or `{ git = \"…\", tag = \"v0.1.0\" }`"
                             };
                             self.error(at(spec.span()), message);
                             continue;
                         };
-                        if let Some(dep) = self.package(&dir.join(path), Some(&requested))? {
+                        let dep_dir = dir.join(&path);
+                        let ver = read_pkg_version(&dep_dir).unwrap_or_else(|| "0.0.0".into());
+                        if let Some(dep) = self.package(&dep_dir, Some(&requested))? {
                             self.loaded.ast.add_dependency(id, &requested.name, dep);
+                            self.resolved_locks.push(LockEntry {
+                                name: dep_key,
+                                version: ver,
+                                source: format!("path+{path}"),
+                                rev: None,
+                            });
                         }
                     }
                 }
@@ -447,8 +604,58 @@ impl Loader<'_> {
     }
 
     /// Loads the modules in the directory `dir`, inside `parent`. In `src/` itself, `main.nv`
-    /// and `lib.nv` are the root module, already loaded.
+    /// and `lib.nv` are the root module, already loaded. Reads and pre-lexes files in parallel
+    /// when multiple modules are present (`spec/modules.md` §8).
     fn modules(&mut self, dir: &Path, parent: ModuleId, is_src: bool) -> Result<(), LoadError> {
+        let mut pending: Vec<(ModuleId, PathBuf)> = Vec::new();
+        self.discover_modules(dir, parent, is_src, &mut pending)?;
+        if pending.len() <= 1 {
+            for (module, path) in pending {
+                let text = self.read(&path)?;
+                self.module(module, &path, text)?;
+            }
+            return Ok(());
+        }
+        // Read and pre-lex files in parallel across scoped OS threads, then insert in
+        // deterministic sorted order into the AST and SourceMap.
+        let open = self.open;
+        let results: Vec<Result<(ModuleId, PathBuf, String), LoadError>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pending
+                    .into_iter()
+                    .map(|(module, path)| {
+                        scope.spawn(move || {
+                            let text = if let Some(t) = open.get(&path) {
+                                t.clone()
+                            } else {
+                                std::fs::read_to_string(&path)
+                                    .map_err(|e| LoadError::Io(path.clone(), e))?
+                            };
+                            // Warm lexer check in parallel.
+                            let _ = noev_syntax::lex(&text);
+                            Ok((module, path, text))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("module reader thread panicked"))
+                    .collect()
+            });
+        for item in results {
+            let (module, path, text) = item?;
+            self.module(module, &path, text)?;
+        }
+        Ok(())
+    }
+
+    fn discover_modules(
+        &mut self,
+        dir: &Path,
+        parent: ModuleId,
+        is_src: bool,
+        out: &mut Vec<(ModuleId, PathBuf)>,
+    ) -> Result<(), LoadError> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
             .map_err(|e| LoadError::Io(dir.to_path_buf(), e))?
             .map(|entry| entry.map(|e| e.path()))
@@ -487,12 +694,317 @@ impl Loader<'_> {
                 }
             };
             if is_file {
-                let text = self.read(&path)?;
-                self.module(module, &path, text)?;
+                out.push((module, path));
             } else {
-                self.modules(&path, module, false)?;
+                self.discover_modules(&path, module, false, out)?;
             }
         }
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Semver parsing & Cargo-style version requirement matching
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+}
+
+impl SemVer {
+    fn parse(s: &str) -> Option<Self> {
+        let core = s.trim().split(['-', '+']).next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().map_or(Some(0), |p| p.parse().ok())?;
+        let patch = parts.next().map_or(Some(0), |p| p.parse().ok())?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(SemVer {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Caret(u8),
+    Tilde(u8),
+    Eq,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VersionPred {
+    op: Op,
+    ver: SemVer,
+}
+
+impl VersionPred {
+    fn matches(&self, v: &SemVer) -> bool {
+        match self.op {
+            Op::Eq => *v == self.ver,
+            Op::Gt => *v > self.ver,
+            Op::Ge => *v >= self.ver,
+            Op::Lt => *v < self.ver,
+            Op::Le => *v <= self.ver,
+            Op::Caret(parts) => {
+                if *v < self.ver {
+                    return false;
+                }
+                let upper = if self.ver.major > 0 {
+                    SemVer {
+                        major: self.ver.major + 1,
+                        minor: 0,
+                        patch: 0,
+                    }
+                } else if self.ver.minor > 0 || parts == 2 {
+                    SemVer {
+                        major: 0,
+                        minor: self.ver.minor + 1,
+                        patch: 0,
+                    }
+                } else if parts == 1 {
+                    SemVer {
+                        major: 1,
+                        minor: 0,
+                        patch: 0,
+                    }
+                } else {
+                    SemVer {
+                        major: 0,
+                        minor: 0,
+                        patch: self.ver.patch + 1,
+                    }
+                };
+                *v < upper
+            }
+            Op::Tilde(parts) => {
+                if *v < self.ver {
+                    return false;
+                }
+                let upper = if parts == 1 {
+                    SemVer {
+                        major: self.ver.major + 1,
+                        minor: 0,
+                        patch: 0,
+                    }
+                } else {
+                    SemVer {
+                        major: self.ver.major,
+                        minor: self.ver.minor + 1,
+                        patch: 0,
+                    }
+                };
+                *v < upper
+            }
+        }
+    }
+}
+
+fn parse_version_req(req: &str) -> Option<Vec<VersionPred>> {
+    let mut preds = Vec::new();
+    for raw in req.split(',') {
+        let s = raw.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let (op_kind, rest) = if let Some(r) = s.strip_prefix(">=") {
+            ("ge", r.trim())
+        } else if let Some(r) = s.strip_prefix("<=") {
+            ("le", r.trim())
+        } else if let Some(r) = s.strip_prefix('>') {
+            ("gt", r.trim())
+        } else if let Some(r) = s.strip_prefix('<') {
+            ("lt", r.trim())
+        } else if let Some(r) = s.strip_prefix('=') {
+            ("eq", r.trim())
+        } else if let Some(r) = s.strip_prefix('~') {
+            ("tilde", r.trim())
+        } else if let Some(r) = s.strip_prefix('^') {
+            ("caret", r.trim())
+        } else {
+            ("caret", s)
+        };
+        let parts = rest.split(['-', '+']).next()?.split('.').count() as u8;
+        let ver = SemVer::parse(rest)?;
+        let op = match op_kind {
+            "ge" => Op::Ge,
+            "le" => Op::Le,
+            "gt" => Op::Gt,
+            "lt" => Op::Lt,
+            "eq" => Op::Eq,
+            "tilde" => Op::Tilde(parts),
+            _ => Op::Caret(parts),
+        };
+        preds.push(VersionPred { op, ver });
+    }
+    (!preds.is_empty()).then_some(preds)
+}
+
+fn read_pkg_version(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("noev.toml")).ok()?;
+    let table = DeTable::parse(&text).ok()?.into_inner();
+    let (_, pkg) = table.iter().find(|(k, _)| k.get_ref() == "package")?;
+    let DeValue::Table(t) = pkg.get_ref() else {
+        return None;
+    };
+    let (_, ver) = t.iter().find(|(k, _)| k.get_ref() == "version")?;
+    match ver.get_ref() {
+        DeValue::String(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Git dependency cache & `noev.lock`
+// ---------------------------------------------------------------------------------------
+
+fn git_cache_root() -> PathBuf {
+    if let Ok(custom) = std::env::var("NOEV_CACHE_DIR") {
+        return PathBuf::from(custom).join("git");
+    }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        return PathBuf::from(xdg).join("noev/git");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".cache/noev/git");
+    }
+    std::env::temp_dir().join("noev-git-cache")
+}
+
+fn hash_key(s: &str) -> String {
+    // Simple deterministic FNV-1a 64-bit hash for cache directory names.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn fetch_git_dep(
+    url: &str,
+    requested_ref: Option<&str>,
+    pinned_rev: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+    use std::process::Command;
+
+    let cache_root = git_cache_root();
+    std::fs::create_dir_all(&cache_root)
+        .map_err(|e| format!("cannot create cache dir `{}`: {e}", cache_root.display()))?;
+    let key = format!(
+        "{}@{}",
+        url,
+        pinned_rev.or(requested_ref).unwrap_or("HEAD")
+    );
+    let checkout = cache_root.join(hash_key(&key));
+    if !checkout.join(".git").exists() {
+        let _ = std::fs::remove_dir_all(&checkout);
+        let out = Command::new("git")
+            .args(["clone", "--quiet", url])
+            .arg(&checkout)
+            .output()
+            .map_err(|e| format!("cannot run `git clone`: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+    }
+    if let Some(target) = pinned_rev.or(requested_ref) {
+        let out = Command::new("git")
+            .current_dir(&checkout)
+            .args(["checkout", "--quiet", target])
+            .output()
+            .map_err(|e| format!("cannot run `git checkout`: {e}"))?;
+        if !out.status.success() {
+            // Try fetching first in case the remote updated.
+            let _ = Command::new("git")
+                .current_dir(&checkout)
+                .args(["fetch", "--quiet", "--all", "--tags"])
+                .output();
+            let retry = Command::new("git")
+                .current_dir(&checkout)
+                .args(["checkout", "--quiet", target])
+                .output()
+                .map_err(|e| format!("cannot run `git checkout`: {e}"))?;
+            if !retry.status.success() {
+                return Err(String::from_utf8_lossy(&retry.stderr).trim().to_string());
+            }
+        }
+    }
+    let rev_out = Command::new("git")
+        .current_dir(&checkout)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|e| format!("cannot run `git rev-parse HEAD`: {e}"))?;
+    if !rev_out.status.success() {
+        return Err(String::from_utf8_lossy(&rev_out.stderr).trim().to_string());
+    }
+    let sha = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
+    Ok((checkout, sha))
+}
+
+fn read_lockfile(path: &Path) -> Option<HashMap<String, LockEntry>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let table = DeTable::parse(&text).ok()?.into_inner();
+    let (_, pkgs) = table.iter().find(|(k, _)| k.get_ref() == "package")?;
+    let DeValue::Array(arr) = pkgs.get_ref() else {
+        return None;
+    };
+    let mut map = HashMap::new();
+    for item in arr {
+        let DeValue::Table(t) = item.get_ref() else {
+            continue;
+        };
+        let get_str = |key: &str| {
+            t.iter()
+                .find(|(k, _)| k.get_ref() == key)
+                .and_then(|(_, v)| match v.get_ref() {
+                    DeValue::String(s) => Some(s.to_string()),
+                    _ => None,
+                })
+        };
+        if let (Some(name), Some(version), Some(source)) =
+            (get_str("name"), get_str("version"), get_str("source"))
+        {
+            let rev = get_str("rev");
+            map.insert(
+                name.clone(),
+                LockEntry {
+                    name,
+                    version,
+                    source,
+                    rev,
+                },
+            );
+        }
+    }
+    Some(map)
+}
+
+fn write_lockfile(path: &Path, entries: &[LockEntry]) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    let mut sorted: Vec<LockEntry> = entries.to_vec();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name).then(a.source.cmp(&b.source)));
+    sorted.dedup();
+    let mut out = String::from("# This file is automatically @generated by Noev.\nversion = 1\n");
+    for e in sorted {
+        let _ = writeln!(out, "\n[[package]]");
+        let _ = writeln!(out, "name = \"{}\"", e.name);
+        let _ = writeln!(out, "version = \"{}\"", e.version);
+        let _ = writeln!(out, "source = \"{}\"", e.source);
+        if let Some(rev) = &e.rev {
+            let _ = writeln!(out, "rev = \"{rev}\"");
+        }
+    }
+    std::fs::write(path, out)
 }

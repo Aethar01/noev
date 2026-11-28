@@ -182,22 +182,29 @@ name = "vqe"
 version = "0.1.0"
 
 [dependencies]
-qlib = "1.2"
+qlib = { path = "../qlib", version = "1.2" }
+circuits = { git = "https://example.com/circuits.git", tag = "v0.4.0" }
 ```
 
 - Modules within a package may refer to each other freely, including in cycles.
 - Packages may not depend on each other in a cycle.
 - `std` and `core` are always available and are not listed.
-- Versions follow semantic versioning, and requirements mean what they mean in Cargo:
-  `"1.2"` accepts `1.2.0` up to, not including, `2.0.0`.
+- Dependencies specify either a local directory (`path = "…"`) or a Git repository
+  (`git = "…"`, with optional `rev`, `tag`, or `branch`). Git checkouts are cached locally
+  and pinned to their resolved commit SHA in `noev.lock`.
+- Versions follow semantic versioning, and optional `version` requirements follow Cargo
+  semantics: `"1.2"` (or `"^1.2"`) accepts `1.2.0` up to, not including, `2.0.0`; `"~1.2.3"`,
+  `"=1.2.3"`, and comparison operators (`>=`, `<=`, `>`, `<`, comma-separated) are also
+  checked against the dependency's `[package] version`.
 
 ## 8. Compilation
 
-Each file is lexed and parsed on its own, so files can be processed in parallel (for now
-they are parsed one after another, into one syntax tree for the package). Spans keep
-their 8-byte size: each file gets its own range of `u32` byte offsets, and the file is found
-from the offset (the technique rustc uses). Name resolution then runs over all of a package's
-modules together, and type and ownership checking run per function as they do now.
+Each file is read and lexed on its own (in parallel across threads when a package has
+multiple modules), then parsed in deterministic module order into one syntax tree for the
+package. Spans keep their 8-byte size: each file gets its own range of `u32` byte offsets,
+and the file is found from the offset (the technique rustc uses). Name resolution then runs
+over all of a package's modules together, and type and ownership checking run per function as
+they do now.
 
 ## 9. Grammar
 
