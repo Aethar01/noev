@@ -647,10 +647,12 @@ fn walk_block(
                     walk_expr(ast, m, in_with, with_pats, visit);
                 }
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => {
+            StmtKind::Return(Some(e))
+            | StmtKind::Break(Some(e))
+            | StmtKind::Expr { expr: e, .. } => {
                 walk_expr(ast, e, in_with, with_pats, visit)
             }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
         }
     }
 }
@@ -733,6 +735,9 @@ fn walk_expr(
         }
         ExprKind::While { cond, body } => {
             children.push(cond);
+            blocks.push(body);
+        }
+        ExprKind::Loop(body) => {
             blocks.push(body);
         }
         ExprKind::For {
@@ -889,8 +894,10 @@ impl SelfFieldCollector<'_> {
                         self.expr(m, false);
                     }
                 }
-                StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => self.expr(e, false),
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Return(Some(e))
+                | StmtKind::Break(Some(e))
+                | StmtKind::Expr { expr: e, .. } => self.expr(e, false),
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             }
         }
     }
@@ -1066,6 +1073,9 @@ impl SelfFieldCollector<'_> {
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond, false);
+                self.block(body);
+            }
+            ExprKind::Loop(body) => {
                 self.block(body);
             }
             ExprKind::For {
@@ -1316,10 +1326,10 @@ impl BorrowInfer<'_> {
                         self.expr(m);
                     }
                 }
-                StmtKind::Expr { expr: e, .. } => {
+                StmtKind::Expr { expr: e, .. } | StmtKind::Break(Some(e)) => {
                     self.expr(e);
                 }
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             }
         }
         tail
@@ -1426,6 +1436,10 @@ impl BorrowInfer<'_> {
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond);
+                self.block(body);
+                Vec::new()
+            }
+            ExprKind::Loop(body) => {
                 self.block(body);
                 Vec::new()
             }
@@ -1652,8 +1666,10 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                             exprs.push(m);
                         }
                     }
-                    StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => exprs.push(e),
-                    StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                    StmtKind::Return(Some(e))
+                    | StmtKind::Break(Some(e))
+                    | StmtKind::Expr { expr: e, .. } => exprs.push(e),
+                    StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
                 }
             }
         }
@@ -1678,6 +1694,9 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                 }
                 ExprKind::While { cond, body } => {
                     exprs.push(cond);
+                    blocks.push(body);
+                }
+                ExprKind::Loop(body) => {
                     blocks.push(body);
                 }
                 ExprKind::For {
@@ -1839,11 +1858,14 @@ impl LivenessPass<'_> {
                         self.expr(e, live);
                     }
                 }
-                StmtKind::Break => {
+                StmtKind::Break(opt) => {
                     if let Some((_, exit)) = self.loops.last() {
                         *live = exit.clone();
                     } else {
                         live.clear();
+                    }
+                    if let Some(e) = opt {
+                        self.expr(e, live);
                     }
                 }
                 StmtKind::Continue => {
@@ -2046,6 +2068,24 @@ impl LivenessPass<'_> {
                     let mut new_head = exit.clone();
                     new_head.union_with(&body_in);
                     self.expr(cond, &mut new_head);
+                    if new_head == head {
+                        break;
+                    }
+                    head = new_head;
+                }
+                *live = head;
+            }
+            ExprKind::Loop(body) => {
+                let exit = live.clone();
+                let mut head = exit.clone();
+                let limit = self.bits.len() + 2;
+                for _ in 0..limit {
+                    self.loops.push((head.clone(), exit.clone()));
+                    let mut body_in = head.clone();
+                    self.block(body, &mut body_in);
+                    self.loops.pop();
+                    let mut new_head = exit.clone();
+                    new_head.union_with(&body_in);
                     if new_head == head {
                         break;
                     }
@@ -2517,7 +2557,16 @@ impl Owner<'_> {
                 self.check_consumed(0, stmt.span);
                 self.diverged = true;
             }
-            StmtKind::Break | StmtKind::Continue => {
+            StmtKind::Break(value) => {
+                if let Some(val) = value {
+                    let carried = self.expr(val, Use::Value);
+                    self.release(&carried);
+                }
+                let mark = self.loops.last().copied().unwrap_or(0);
+                self.check_consumed(mark, stmt.span);
+                self.diverged = true;
+            }
+            StmtKind::Continue => {
                 let mark = self.loops.last().copied().unwrap_or(0);
                 self.check_consumed(mark, stmt.span);
                 self.diverged = true;
@@ -3075,6 +3124,10 @@ impl Owner<'_> {
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond, Use::Read);
+                self.loop_body(body, Vec::new(), None);
+                Vec::new()
+            }
+            ExprKind::Loop(body) => {
                 self.loop_body(body, Vec::new(), None);
                 Vec::new()
             }

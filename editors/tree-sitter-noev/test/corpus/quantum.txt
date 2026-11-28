@@ -343,3 +343,31 @@ fn f() {
               (identifier))
             (method_identifier)
             (arguments)))))))
+
+================================================================================
+Loop expression with break value
+================================================================================
+
+fn f() -> Int {
+    let x = loop {
+        break 42
+    }
+    x
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (type_path
+      (type_identifier))
+    (block
+      (let_declaration
+        (identifier)
+        (loop_expression
+          (block
+            (break_statement
+              (integer)))))
+      (identifier))))

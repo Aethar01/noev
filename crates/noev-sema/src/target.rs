@@ -673,8 +673,8 @@ impl TargetWalker<'_> {
                 }
             }
             StmtKind::Expr { expr, .. } => self.expr(expr),
-            StmtKind::Return(Some(expr)) => self.expr(expr),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(Some(expr)) | StmtKind::Break(Some(expr)) => self.expr(expr),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
         }
     }
 
@@ -768,6 +768,9 @@ impl TargetWalker<'_> {
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond);
+                self.block(body);
+            }
+            ExprKind::Loop(body) => {
                 self.block(body);
             }
             ExprKind::For {
@@ -1002,10 +1005,10 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                         stack_exprs.push(m);
                     }
                 }
-                StmtKind::Expr { expr, .. } | StmtKind::Return(Some(expr)) => {
-                    stack_exprs.push(expr)
-                }
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Expr { expr, .. }
+                | StmtKind::Return(Some(expr))
+                | StmtKind::Break(Some(expr)) => stack_exprs.push(expr),
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             }
         }
         while let Some(e) = stack_exprs.pop() {
@@ -1059,6 +1062,9 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 }
                 ExprKind::While { cond, body } => {
                     stack_exprs.push(cond);
+                    stack_blocks.push(body);
+                }
+                ExprKind::Loop(body) => {
                     stack_blocks.push(body);
                 }
                 ExprKind::For {

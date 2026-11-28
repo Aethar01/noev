@@ -990,6 +990,8 @@ pub enum ExprKind {
         /// The body.
         body: BlockId,
     },
+    /// `loop { … }`.
+    Loop(BlockId),
     /// `sample shots { … }`: the distribution of the block's results over `shots` separate
     /// runs of it.
     Sample {
@@ -1262,8 +1264,8 @@ pub enum StmtKind {
     },
     /// `return [value]`.
     Return(Option<ExprId>),
-    /// `break`.
-    Break,
+    /// `break` or `break expr`.
+    Break(Option<ExprId>),
     /// `continue`.
     Continue,
     /// `assert cond [, msg]`.

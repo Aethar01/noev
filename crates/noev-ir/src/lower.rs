@@ -265,7 +265,8 @@ struct Builder<'a> {
     /// IR locals for source locals, indexed by [`LocalId::index`].
     locals: Vec<Option<Local>>,
     /// `(continue, break, linear_scope_mark)` targets of enclosing loops.
-    loops: Vec<(Block, Block, usize)>,
+    /// Enclosing loops' `(continue_target, break_target, linear_scope_mark, break_dest)`.
+    loops: Vec<(Block, Block, usize, Option<Place>)>,
     /// Linear locals currently in scope (excluding `with` blocks, whose ancillas release at
     /// [`Stmt::WithEnd`]), in declaration order, for automatic \|0⟩ release.
     linear_scope: Vec<(LocalId, Local, Ty)>,
@@ -1136,15 +1137,21 @@ impl Builder<'_> {
                 self.terminate(Terminator::Return);
                 self.diverged = true;
             }
-            StmtKind::Break | StmtKind::Continue => {
-                let &(cont, brk, scope_mark) = self.loops.last().expect("checked: inside a loop");
+            StmtKind::Break(value) => {
+                let (_, brk, scope_mark, break_dest) =
+                    self.loops.last().cloned().expect("checked: inside a loop");
+                if let Some(val) = value {
+                    self.expr_into(val, break_dest);
+                }
                 self.release_scope(scope_mark);
-                let target = if stmt.kind == StmtKind::Break {
-                    brk
-                } else {
-                    cont
-                };
-                self.terminate(Terminator::Goto(target));
+                self.terminate(Terminator::Goto(brk));
+                self.diverged = true;
+            }
+            StmtKind::Continue => {
+                let (cont, _, scope_mark, _) =
+                    self.loops.last().cloned().expect("checked: inside a loop");
+                self.release_scope(scope_mark);
+                self.terminate(Terminator::Goto(cont));
                 self.diverged = true;
             }
             StmtKind::Assert { cond, msg } => {
@@ -2110,7 +2117,18 @@ impl Builder<'_> {
                     body_block,
                 );
                 let scope_mark = self.linear_scope.len();
-                self.loops.push((head, exit, scope_mark));
+                self.loops.push((head, exit, scope_mark, None));
+                self.diverged = false;
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(head), exit);
+            }
+            ExprKind::Loop(body) => {
+                let (head, exit) = (self.new_block(), self.new_block());
+                self.terminate_into(Terminator::Goto(head), head);
+                let scope_mark = self.linear_scope.len();
+                self.loops.push((head, exit, scope_mark, dest));
                 self.diverged = false;
                 self.block_into(body, None);
                 self.loops.pop();
@@ -2380,7 +2398,7 @@ impl Builder<'_> {
             Rvalue::Use(Operand::Copy(counter.clone())),
         );
         let scope_mark = self.linear_scope.len();
-        self.loops.push((step, exit, scope_mark));
+        self.loops.push((step, exit, scope_mark, None));
         self.diverged = false;
         self.block_into(body, None);
         self.loops.pop();

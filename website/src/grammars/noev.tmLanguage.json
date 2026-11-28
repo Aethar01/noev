@@ -113,7 +113,7 @@
         },
         {
           "name": "keyword.control.noev",
-          "match": "\\b(?:if|else|match|for|in|while|return|break|continue|assert)\\b"
+          "match": "\\b(?:if|else|match|for|in|while|loop|return|break|continue|assert)\\b"
         },
         {
           "name": "keyword.declaration.noev",

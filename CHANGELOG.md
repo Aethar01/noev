@@ -9,6 +9,7 @@ before 1.0.
 
 ### Language
 
+- Added `loop { … }` expressions and `break expr` value returns (supporting both classical and linear values, with N003 consumption checks on early exit), across the spec, compiler, native codegen, and Tree-sitter.
 - Added inclusive range loops (`for i in a..=b`), including compile-time index bounds proving (`a <= i <= b`), Tree-sitter grammar support, and native codegen.
 - Added non-consuming mid-circuit measurement `measure_reset(mut self) -> Bit` (and `[Qubit; N]::measure_reset` / free function `measure_reset`), measuring in Z and resetting to `|0>` so qubits can be reused in syndrome loops and auto-released if untouched, across interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and LSP docs.
 - Added block-level adjoint (`adj { … }`), inverting an entire reversible block (including loops, `ctrl`, `with`/`do`, and nested `adj`) across the interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and Tree-sitter.

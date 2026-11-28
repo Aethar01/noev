@@ -352,7 +352,7 @@ module.exports = grammar({
 
     return_statement: ($) => prec.right(seq('return', optional($._expression))),
 
-    break_statement: (_) => 'break',
+    break_statement: ($) => prec.right(seq('break', optional($._expression))),
 
     continue_statement: (_) => 'continue',
 
@@ -530,6 +530,7 @@ module.exports = grammar({
         $.amplitude,
         $.if_expression,
         $.while_expression,
+        $.loop_expression,
         $.for_expression,
         $.sample_expression,
         $.match_expression,
@@ -678,6 +679,8 @@ module.exports = grammar({
       ),
 
     while_expression: ($) => seq('while', field('condition', $._expression), field('body', $.block)),
+
+    loop_expression: ($) => seq('loop', field('body', $.block)),
 
     for_expression: ($) =>
       seq(

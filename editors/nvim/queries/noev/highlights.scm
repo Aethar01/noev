@@ -137,13 +137,14 @@
 
 [
   "while"
+  "loop"
   "for"
   "in"
 ] @keyword.repeat
 
 [
   "return"
-  (break_statement)
+  "break"
   (continue_statement)
 ] @keyword.return
 

@@ -36,8 +36,8 @@ Reserved keywords cannot be used as identifiers:
 
 ```
 and  as  assert  break  continue  else  enum  extern  false  fn  for  if  impl  in  let
-match  mut  not  or  pub  ref  return  sample  self  Self  struct  trait  true  type  unsafe
-use  while
+loop  match  mut  not  or  pub  ref  return  sample  self  Self  struct  trait  true  type
+unsafe  use  while
 ```
 
 Contextual keywords are keywords only in the positions listed. Everywhere else they are
@@ -264,7 +264,7 @@ block       = "{" { stmt ( sep | ";" ) } [ expr ] "}" ;
 stmt        = "let" [ "mut" ] pattern [ ":" type ] "=" expr
             | place assign_op expr
             | "return" [ expr ]
-            | "break" | "continue"
+            | "break" [ expr ] | "continue"
             | "assert" expr [ "," expr ]
             | expr ;
 
@@ -295,6 +295,7 @@ used (see [ownership.md](ownership.md) §2).
 if_expr     = "if" expr_no_struct block [ "else" ( block | if_expr ) ] ;
 for_expr    = "for" IDENT "in" expr_no_struct ( ".." | "..=" ) expr_no_struct block ;
 while_expr  = "while" expr_no_struct block ;
+loop_expr   = "loop" block ;
 sample_expr = "sample" expr_no_struct block ;
 match_expr  = "match" expr_no_struct "{" { arm ( "," | sep ) } "}" ;
 arm         = pattern "=>" expr ;

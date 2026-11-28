@@ -1,0 +1,41 @@
+// `loop { … }` expressions and `break expr` values (classical and quantum).
+
+fn main() {
+    // Classic `loop` with `break` returning a value.
+    let mut n = 0
+    let found = loop {
+        n += 1
+        if n * n >= 50 {
+            break n
+        }
+    }
+    print("found={found}")
+
+    // `loop` with `continue` and plain `break`.
+    let mut odd_sum = 0
+    let mut i = 0
+    loop {
+        i += 1
+        if i > 10 {
+            break
+        }
+        if i % 2 == 0 {
+            continue
+        }
+        odd_sum += i
+    }
+    print("odd_sum={odd_sum}")
+
+    // Returning a linear value (a Qubit) out of a `loop` with `break mv q`.
+    let mut tries = 0
+    let ready = loop {
+        tries += 1
+        let q = |0>
+        if tries == 3 {
+            q.x()
+            break mv q
+        }
+        mv q.discard()
+    }
+    print("tries={tries} bit={mv ready.measure()}")
+}

@@ -146,6 +146,7 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
             None => format!("(if {})", e(cond)),
         },
         ExprKind::While { cond, .. } => format!("(while {})", e(cond)),
+        ExprKind::Loop(_) => "(loop)".into(),
         ExprKind::Sample { shots, .. } => format!("(sample {})", e(shots)),
         ExprKind::Match { scrutinee, arms } => {
             let arms: Vec<String> = ast
@@ -887,4 +888,9 @@ fn adj_block() {
 #[test]
 fn inclusive_range_for() {
     assert_eq!(expr("for i in 0..=3 { i }"), "(for= i 0 3)");
+}
+
+#[test]
+fn loop_expression() {
+    assert_eq!(expr("loop { break 42 }"), "(loop)");
 }

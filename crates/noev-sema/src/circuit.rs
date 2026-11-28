@@ -711,6 +711,9 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                     out.push(Node::Expr(cond));
                     out.push(Node::Block(body));
                 }
+                ExprKind::Loop(body) => {
+                    out.push(Node::Block(body));
+                }
                 ExprKind::Match { scrutinee, arms } => {
                     out.push(Node::Expr(scrutinee));
                     out.extend(ast.list(arms).iter().map(|a| Node::Expr(a.body)));
@@ -855,6 +858,10 @@ impl<'a> Walker<'a> {
                         self.mark_block(body, later || loops);
                         stack.push(Node::Expr(cond));
                     }
+                    ExprKind::Loop(body) => {
+                        let loops = self.contains_quantum(Node::Block(body));
+                        self.mark_block(body, later || loops);
+                    }
                     ExprKind::With { with, body } => {
                         let uncomputes = self.contains_quantum(Node::Block(with));
                         let in_body = self.mark_block(body, later || uncomputes);
@@ -936,7 +943,7 @@ impl<'a> Walker<'a> {
             children(ast, node, &mut stack);
             match node {
                 Node::Stmt(s) => match ast.stmt(s).kind {
-                    StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => {
+                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => {
                         return Err((ast.stmt(s).span, says("leaves it early")));
                     }
                     StmtKind::Assign { place, .. } => {
@@ -1087,7 +1094,10 @@ impl<'a> Walker<'a> {
                     self.violate(span, "used in `assert`");
                 }
             }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            StmtKind::Break(Some(value)) => {
+                let _ = self.expr(value, before);
+            }
         }
     }
 
@@ -1358,6 +1368,12 @@ impl<'a> Walker<'a> {
                     self.control += u32::from(condition);
                     self.block(body);
                     self.control -= u32::from(condition);
+                }
+                false
+            }
+            ExprKind::Loop(body) => {
+                for _ in 0..2 {
+                    self.block(body);
                 }
                 false
             }

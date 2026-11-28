@@ -570,7 +570,7 @@ pub fn check(ast: &Ast) -> (Typed, Vec<Diagnostic>) {
         scope: Vec::new(),
         self_ty: None,
         ret: Ty::UNIT,
-        loops: 0,
+        loop_stack: Vec::new(),
         runs: 0,
         in_with: 0,
         in_adj: 0,
@@ -599,6 +599,13 @@ pub fn check(ast: &Ast) -> (Typed, Vec<Diagnostic>) {
     (checker.t, checker.diagnostics)
 }
 
+#[derive(Clone, Copy)]
+struct LoopCtx {
+    can_value: bool,
+    expect: Expect,
+    ty: Option<Ty>,
+}
+
 struct Checker<'a> {
     ast: &'a Ast,
     t: Typed,
@@ -622,8 +629,8 @@ struct Checker<'a> {
     self_ty: Option<Ty>,
     /// The current function's return type.
     ret: Ty,
-    /// How many loops enclose the current code.
-    loops: u32,
+    /// Enclosing loops (`while`/`for` cannot break with a value; `loop` can).
+    loop_stack: Vec<LoopCtx>,
     /// How many `sample` runs enclose the current code.
     runs: u32,
     /// How many `with`/`do` blocks enclose the current code.
@@ -2739,7 +2746,7 @@ impl<'a> Checker<'a> {
                 .or(info.self_ty);
             self.ret = info.sig.ret;
             self.scope.clear();
-            self.loops = 0;
+            self.loop_stack.clear();
             self.runs = 0;
 
             if let (Some(receiver), Some(self_ty)) = (decl.receiver, self.self_ty) {
@@ -2944,15 +2951,46 @@ impl<'a> Checker<'a> {
                 }
                 true
             }
-            StmtKind::Break | StmtKind::Continue => {
-                if self.loops == 0 {
-                    let word = if stmt.kind == StmtKind::Break {
-                        "break"
-                    } else {
-                        "continue"
-                    };
-                    let message = format!("`{word}` outside a loop");
-                    self.error(stmt.span, message);
+            StmtKind::Break(value) => {
+                if let Some(ctx) = self.loop_stack.last().copied() {
+                    if let Some(val) = value {
+                        if !ctx.can_value {
+                            self.error(stmt.span, "`break` with a value is only allowed in a `loop`");
+                            self.expr(val, Expect::None);
+                        } else {
+                            let expect = ctx.ty.map(Expect::Ty).unwrap_or(ctx.expect);
+                            let ty = self.expr(val, expect);
+                            let ctx = self.loop_stack.last_mut().expect("in loop");
+                            if ctx.ty.is_none() && !self.t.types.is_wildcard(ty) {
+                                ctx.ty = Some(ty);
+                            }
+                        }
+                    } else if ctx.can_value {
+                        let ctx = self.loop_stack.last_mut().expect("in loop");
+                        if let Some(prev) = ctx.ty
+                            && prev != Ty::UNIT
+                            && !self.t.types.is_wildcard(prev)
+                        {
+                            let message = format!(
+                                "`break` without a value yields `()`, but an earlier `break` yielded {}",
+                                self.show(prev)
+                            );
+                            self.error(stmt.span, message);
+                        } else {
+                            ctx.ty = Some(Ty::UNIT);
+                        }
+                    }
+                } else {
+                    self.error(stmt.span, "`break` outside a loop");
+                    if let Some(val) = value {
+                        self.expr(val, Expect::None);
+                    }
+                }
+                true
+            }
+            StmtKind::Continue => {
+                if self.loop_stack.is_empty() {
+                    self.error(stmt.span, "`continue` outside a loop");
                 }
                 true
             }
@@ -3529,12 +3567,11 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Adj(call) => {
                 if let ExprKind::Block(body) = ast.expr(call).kind {
-                    let outer_loops = self.loops;
-                    self.loops = 0;
+                    let outer_loops = std::mem::take(&mut self.loop_stack);
                     self.in_adj += 1;
                     self.block(body, Expect::Discard);
                     self.in_adj -= 1;
-                    self.loops = outer_loops;
+                    self.loop_stack = outer_loops;
                     Ty::UNIT
                 } else {
                     self.expr(call, Expect::None)
@@ -3656,10 +3693,24 @@ impl<'a> Checker<'a> {
             }
             ExprKind::While { cond, body } => {
                 self.condition(cond);
-                self.loops += 1;
+                self.loop_stack.push(LoopCtx {
+                    can_value: false,
+                    expect: Expect::None,
+                    ty: None,
+                });
                 self.block(body, Expect::Discard);
-                self.loops -= 1;
+                self.loop_stack.pop();
                 Ty::UNIT
+            }
+            ExprKind::Loop(body) => {
+                self.loop_stack.push(LoopCtx {
+                    can_value: true,
+                    expect,
+                    ty: None,
+                });
+                self.block(body, Expect::Discard);
+                let ctx = self.loop_stack.pop().expect("pushed");
+                ctx.ty.unwrap_or(Ty::NEVER)
             }
             ExprKind::For {
                 var,
@@ -3673,9 +3724,13 @@ impl<'a> Checker<'a> {
                 let mark = self.scope.len();
                 let local = self.declare(var, Ty::INT, false, expr.span);
                 self.t.res[id.index()] = Res::Local(local);
-                self.loops += 1;
+                self.loop_stack.push(LoopCtx {
+                    can_value: false,
+                    expect: Expect::None,
+                    ty: None,
+                });
                 self.block(body, Expect::Discard);
-                self.loops -= 1;
+                self.loop_stack.pop();
                 self.scope.truncate(mark);
                 Ty::UNIT
             }
@@ -3702,8 +3757,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::With { with, body } => {
                 let scope_mark = self.scope.len();
-                let outer_loops = self.loops;
-                self.loops = 0;
+                let outer_loops = std::mem::take(&mut self.loop_stack);
                 self.in_with += 1;
                 // Statements of `with` stay in scope for `do`.
                 for &stmt in ast.list(ast.block(with).stmts) {
@@ -3711,7 +3765,7 @@ impl<'a> Checker<'a> {
                 }
                 let ty = self.block(body, expect);
                 self.in_with -= 1;
-                self.loops = outer_loops;
+                self.loop_stack = outer_loops;
                 self.scope.truncate(scope_mark);
                 ty
             }
@@ -5996,11 +6050,11 @@ impl<'a> Checker<'a> {
         self.expr(shots, Expect::Ty(Ty::INT));
         let first_local = self.t.locals.len() as u32;
         // `break` and `continue` cannot leave the run either.
-        let loops = std::mem::replace(&mut self.loops, 0);
+        let loops = std::mem::take(&mut self.loop_stack);
         self.runs += 1;
         let ty = self.block(body, Expect::None);
         self.runs -= 1;
-        self.loops = loops;
+        self.loop_stack = loops;
         self.t.runs.insert(id, Run { first_local, ty });
         if self.t.types.is_wildcard(ty) {
             return Ty::ERROR;

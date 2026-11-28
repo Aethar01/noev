@@ -1662,7 +1662,8 @@ impl Parser<'_> {
             }
             Break => {
                 self.bump();
-                StmtKind::Break
+                let value = (!self.at_statement_end()).then(|| self.expr());
+                StmtKind::Break(value)
             }
             Continue => {
                 self.bump();
@@ -2102,6 +2103,11 @@ impl Parser<'_> {
                 self.skip_newlines();
                 let body = self.block();
                 ExprKind::While { cond, body }
+            }
+            Loop => {
+                self.bump();
+                self.skip_newlines();
+                ExprKind::Loop(self.block())
             }
             For => return self.for_expr(),
             Match => return self.match_expr(),
