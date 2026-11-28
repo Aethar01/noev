@@ -98,6 +98,7 @@ pub fn print(sources: &SourceMap, diagnostics: &[Diagnostic], format: MessageFor
         let result = match format {
             MessageFormat::Short => short(&mut out, &mut files, diagnostic),
             MessageFormat::Human => human(&mut out, &mut files, diagnostic),
+            MessageFormat::Json => json(&mut out, &mut files, diagnostic),
         };
         // Nothing useful can be done if stderr is closed.
         let _ = result;
@@ -131,6 +132,48 @@ fn location(files: &mut Files, offset: u32) -> String {
 fn short(out: &mut impl Write, files: &mut Files, d: &Diagnostic) -> std::io::Result<()> {
     let at = location(files, d.span.start);
     writeln!(out, "{at}: {}: {}", heading(d), d.message)
+}
+
+fn span_json(files: &mut Files, span: Span) -> serde_json::Value {
+    let file_idx = files.of(span.start);
+    let lines = files.get(file_idx);
+    let (line, column) = lines.line_col(span.start);
+    let (end_line, end_column) = lines.line_col(span.end.max(span.start));
+    serde_json::json!({
+        "file": lines.file.name,
+        "start": lines.local(span.start),
+        "end": lines.local(span.end.max(span.start)),
+        "line": line,
+        "column": column,
+        "end_line": end_line,
+        "end_column": end_column,
+    })
+}
+
+/// One JSON object per diagnostic (NDJSON).
+fn json(out: &mut impl Write, files: &mut Files, d: &Diagnostic) -> std::io::Result<()> {
+    let (sev, _) = severity(d);
+    let labels: Vec<serde_json::Value> = d
+        .labels
+        .iter()
+        .filter(|(span, _)| *span != Span::default() || d.span == Span::default())
+        .map(|(span, msg)| {
+            let mut obj = span_json(files, *span);
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("message".into(), serde_json::Value::String(msg.clone()));
+            }
+            obj
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "severity": sev,
+        "code": d.code,
+        "message": d.message,
+        "span": span_json(files, d.span),
+        "labels": labels,
+        "help": d.help,
+    });
+    writeln!(out, "{payload}")
 }
 
 fn human(out: &mut impl Write, files: &mut Files, d: &Diagnostic) -> std::io::Result<()> {

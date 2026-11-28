@@ -7,6 +7,10 @@ before 1.0.
 
 ## [Unreleased]
 
+### Tooling
+
+- Added `--message-format=json` (NDJSON diagnostics), `noev new <name> [--lib]` and `noev init [--lib]` package scaffolding, and `noev expand` (printing inferred `rev` modifiers and explicit `ref`/`mut` lends).
+
 ### Standard Library
 
 - Added `std::quantum` providing the standard quantum interfaces (`Oracle`, `Ansatz`, `Hamiltonian`), variational helpers (`prepare_ansatz`, `vqe_energy`), generic reversible `qft` / `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `uniform`, and Draper QFT quantum integer arithmetic (`QInt<N>`).

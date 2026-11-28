@@ -16,7 +16,7 @@ noev check [OPTIONS] [FILE]
 | Option | Description |
 | --- | --- |
 | `--backend <NAME[:DEVICE]>` | Backend target (`ketrs`, `export`, a `.toml`/plug-in path, or cached `NAME[:DEVICE]`) |
-| `--message-format <human\|short>` | Diagnostic output format (`human` with source excerpts, or single-line `short`) |
+| `--message-format <human\|short\|json>` | Diagnostic output format (`human` with source excerpts, single-line `short`, or NDJSON `json`) |
 
 ## `noev run`
 
@@ -111,6 +111,23 @@ Manage built-in and locally cached backend target descriptions.
 noev target list
 noev target show <TARGET>
 noev target fetch <SPEC>
+```
+
+## `noev new` and `noev init`
+
+Scaffold a new Noev package (`noev.toml` plus `src/main.nv`, or `src/lib.nv` with `--lib`).
+
+```bash
+noev new <NAME> [--lib]
+noev init [PATH] [--lib]
+```
+
+## `noev expand`
+
+Print a program's source with inferred `rev` modifiers and implicit `ref`/`mut` lends made explicit.
+
+```bash
+noev expand [OPTIONS] [FILE]
 ```
 
 ## `noev lsp`
