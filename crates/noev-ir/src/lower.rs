@@ -162,6 +162,23 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
                 .collect()
         })
         .collect();
+    let source_files = source
+        .files()
+        .iter()
+        .map(|f| {
+            let mut line_starts = vec![0u32];
+            for (idx, b) in f.text.bytes().enumerate() {
+                if b == b'\n' {
+                    line_starts.push((idx + 1) as u32);
+                }
+            }
+            crate::ir::SourceLineTable {
+                name: f.name.clone(),
+                start: f.start,
+                line_starts,
+            }
+        })
+        .collect();
     Program {
         functions,
         main,
@@ -171,6 +188,7 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
         struct_fields,
         variant_names,
         variant_fields,
+        source_files,
     }
 }
 
@@ -387,7 +405,7 @@ struct Builder<'a> {
     capture_places: noev_syntax::FxHashMap<LocalId, Place>,
     /// `(continue, break, linear_scope_mark)` targets of enclosing loops.
     /// Enclosing loops' `(continue_target, break_target, linear_scope_mark, break_dest)`.
-    loops: Vec<(Block, Block, usize, Option<Place>)>,
+    loops: Vec<(Block, Block, usize, usize, Option<Place>)>,
     /// Linear locals currently in scope (excluding `with` blocks, whose ancillas release at
     /// [`Stmt::WithEnd`]), in declaration order, for automatic \|0⟩ release.
     linear_scope: Vec<(LocalId, Local, Ty)>,
@@ -395,8 +413,8 @@ struct Builder<'a> {
     moved: Vec<(LocalId, Vec<u32>)>,
     /// Nesting depth inside the `with` part of `with`/`do`.
     in_with_block: u32,
-    /// Enclosing `ctrl` frames `(controls, negated)` for custom `ctrl = fn` dispatch.
-    ctrl_stack: Vec<(Vec<Place>, Vec<Place>)>,
+    /// Enclosing `ctrl` frames `(controls with deref type, negated)` for custom `ctrl = fn` dispatch.
+    ctrl_stack: Vec<(Vec<(Place, Ty)>, Vec<Place>)>,
     /// Whether control has left the current block via `return`, `break` or `continue`.
     diverged: bool,
     /// The span of the expression being lowered.
@@ -959,6 +977,15 @@ impl<'a> Builder<'a> {
         self.locals[local.index()].expect("locals are declared before use")
     }
 
+    /// The place for source local `local`: its closure capture field if captured, else its local.
+    fn local_place(&self, local: LocalId) -> Place {
+        if let Some(captured) = self.capture_places.get(&local) {
+            captured.clone()
+        } else {
+            Place::local(self.local(local))
+        }
+    }
+
     fn ty(&mut self, id: ExprId) -> Ty {
         let ty = self.typed.ty(id);
         self.subst(ty)
@@ -1339,19 +1366,14 @@ impl Builder<'_> {
                 let value = self.operand(value);
                 if op == ast::AssignOp::Assign
                     && let Some((root, path)) = self.static_place_path(place)
-                    && let Some((_, ir, _)) = self
+                    && self
                         .linear_scope
                         .iter()
-                        .find(|&&(l, _, _)| l == root)
-                        .copied()
+                        .any(|&(l, _, _)| l == root)
                 {
                     let ty = self.ty(place);
                     let mut p = path;
-                    let mut place_ir = Place::local(ir);
-                    for &step in &p {
-                        place_ir = place_ir.with(Proj::Field(step));
-                    }
-                    self.release_unmoved(root, &mut p, place_ir, ty);
+                    self.release_unmoved(root, &mut p, target.clone(), ty);
                 }
                 if op == ast::AssignOp::Compound(ast::BinaryOp::Add) {
                     let place_ty = self.ty(place);
@@ -1392,18 +1414,24 @@ impl Builder<'_> {
                 self.diverged = true;
             }
             StmtKind::Break(value) => {
-                let (_, brk, scope_mark, break_dest) =
+                let (_, brk, scope_mark, ctrl_depth, break_dest) =
                     self.loops.last().cloned().expect("checked: inside a loop");
                 if let Some(val) = value {
                     self.expr_into(val, break_dest);
+                }
+                for _ in ctrl_depth..self.ctrl_stack.len() {
+                    self.push(Stmt::CtrlPop);
                 }
                 self.release_scope(scope_mark);
                 self.terminate(Terminator::Goto(brk));
                 self.diverged = true;
             }
             StmtKind::Continue => {
-                let (cont, _, scope_mark, _) =
+                let (cont, _, scope_mark, ctrl_depth, _) =
                     self.loops.last().cloned().expect("checked: inside a loop");
+                for _ in ctrl_depth..self.ctrl_stack.len() {
+                    self.push(Stmt::CtrlPop);
+                }
                 self.release_scope(scope_mark);
                 self.terminate(Terminator::Goto(cont));
                 self.diverged = true;
@@ -2092,6 +2120,7 @@ impl Builder<'_> {
             ExprKind::Error => {}
             ExprKind::With { with, body } => {
                 self.push(Stmt::WithStart);
+                let saved_ctrl = std::mem::take(&mut self.ctrl_stack);
                 self.in_with_block += 1;
                 let stmts = ast.list(ast.block(with).stmts);
                 for (i, &stmt) in stmts.iter().enumerate() {
@@ -2106,6 +2135,7 @@ impl Builder<'_> {
                     }
                 }
                 self.in_with_block -= 1;
+                self.ctrl_stack = saved_ctrl;
                 self.push(Stmt::WithDo);
                 let outer_with = std::mem::replace(&mut self.in_with_block, 0);
                 self.block_into(body, dest);
@@ -2417,7 +2447,8 @@ impl Builder<'_> {
                     .iter()
                     .map(|&l| {
                         let ty = self.local_ty(l);
-                        self.read(Place::local(self.local(l)), ty)
+                        let p = self.local_place(l);
+                        self.read(p, ty)
                     })
                     .collect();
                 let shots = self.operand(shots);
@@ -2494,7 +2525,8 @@ impl Builder<'_> {
                     body_block,
                 );
                 let scope_mark = self.linear_scope.len();
-                self.loops.push((head, exit, scope_mark, None));
+                let ctrl_depth = self.ctrl_stack.len();
+                self.loops.push((head, exit, scope_mark, ctrl_depth, None));
                 self.diverged = false;
                 self.block_into(body, None);
                 self.loops.pop();
@@ -2505,7 +2537,8 @@ impl Builder<'_> {
                 let (head, exit) = (self.new_block(), self.new_block());
                 self.terminate_into(Terminator::Goto(head), head);
                 let scope_mark = self.linear_scope.len();
-                self.loops.push((head, exit, scope_mark, dest));
+                let ctrl_depth = self.ctrl_stack.len();
+                self.loops.push((head, exit, scope_mark, ctrl_depth, dest));
                 self.diverged = false;
                 self.block_into(body, None);
                 self.loops.pop();
@@ -2522,19 +2555,23 @@ impl Builder<'_> {
             ExprKind::ForEach { iter, body, .. } => self.for_each_loop(id, iter, body),
             ExprKind::Ctrl { controls, body } => {
                 let mut places = Vec::new();
+                let mut typed_places = Vec::new();
                 let mut negated = Vec::new();
                 for &c in ast.list(controls) {
                     let place = self.place_deref(c.expr);
+                    let raw_ty = self.ty(c.expr);
+                    let base_ty = self.types.deref(raw_ty);
                     if c.negated {
                         negated.push(place.clone());
                     }
+                    typed_places.push((place.clone(), base_ty));
                     places.push(place);
                 }
                 self.push(Stmt::CtrlPush {
-                    controls: places.clone(),
+                    controls: places,
                     negated: negated.clone(),
                 });
-                self.ctrl_stack.push((places, negated));
+                self.ctrl_stack.push((typed_places, negated));
                 self.block_into(body, None);
                 self.ctrl_stack.pop();
                 self.push(Stmt::CtrlPop);
@@ -2549,9 +2586,10 @@ impl Builder<'_> {
         };
         let iter_ty = self.ty(iter);
         let base_ty = self.types.deref(iter_ty);
+        let mark = self.linear_scope.len();
+        let ctrl_depth = self.ctrl_stack.len();
         let var_ir = self.declare(var_local);
         let var_place = Place::local(var_ir);
-        let mark = self.linear_scope.len();
 
         match *self.types.kind(base_ty) {
             TyKind::Array(_, len) => {
@@ -2583,7 +2621,7 @@ impl Builder<'_> {
                 );
                 let elem_place = arr_place.with(Proj::Index(Operand::Copy(idx.clone())));
                 self.assign(var_place, Rvalue::Use(Operand::Copy(elem_place)));
-                self.loops.push((step, exit, mark, None));
+                self.loops.push((step, exit, mark, ctrl_depth, None));
                 self.block_into(body, None);
                 self.loops.pop();
                 self.diverged = false;
@@ -2597,6 +2635,7 @@ impl Builder<'_> {
                     ),
                 );
                 self.terminate_into(Terminator::Goto(head), exit);
+                self.linear_scope.truncate(mark);
             }
             TyKind::Vec(_) => {
                 let v_op = self.value_operand(iter);
@@ -2642,7 +2681,7 @@ impl Builder<'_> {
                     ],
                     dest: Some((var_place, elem_ty)),
                 });
-                self.loops.push((step, exit, mark, None));
+                self.loops.push((step, exit, mark, ctrl_depth, None));
                 self.block_into(body, None);
                 self.loops.pop();
                 self.diverged = false;
@@ -2656,6 +2695,7 @@ impl Builder<'_> {
                     ),
                 );
                 self.terminate_into(Terminator::Goto(head), exit);
+                self.linear_scope.truncate(mark);
             }
             _ => {
                 // `std::iter::Iterator::next(mut self) -> Option<Item>`
@@ -2663,8 +2703,13 @@ impl Builder<'_> {
                     return;
                 };
                 let func = self.func(next_fn, id);
-                let it_place = self.temp(base_ty);
-                self.expr_into(iter, Some(it_place.clone()));
+                let it_place = if self.is_ref(iter_ty) {
+                    self.qubit_place(iter)
+                } else {
+                    let tmp = self.temp(base_ty);
+                    self.expr_into(iter, Some(tmp.clone()));
+                    tmp
+                };
                 let mut_it_ty = self.types.reference(true, base_ty);
                 let mut_it_ref = self.temp(mut_it_ty);
                 let targs: Vec<Ty> = self
@@ -2724,12 +2769,17 @@ impl Builder<'_> {
                 } else {
                     Operand::Copy(payload)
                 };
+                self.moved.retain(|(l, _)| *l != var_local);
                 self.assign(var_place, Rvalue::Use(payload_op));
-                self.loops.push((head, exit, mark, None));
+                self.loops.push((head, exit, mark, ctrl_depth, None));
                 self.block_into(body, None);
                 self.loops.pop();
+                if !self.diverged {
+                    self.release_scope(mark);
+                }
                 self.diverged = false;
                 self.terminate_into(Terminator::Goto(head), exit);
+                self.linear_scope.truncate(mark);
             }
         }
     }
@@ -2980,7 +3030,8 @@ impl Builder<'_> {
             Rvalue::Use(Operand::Copy(counter.clone())),
         );
         let scope_mark = self.linear_scope.len();
-        self.loops.push((step, exit, scope_mark, None));
+        let ctrl_depth = self.ctrl_stack.len();
+        self.loops.push((step, exit, scope_mark, ctrl_depth, None));
         self.diverged = false;
         self.block_into(body, None);
         self.loops.pop();
@@ -3039,7 +3090,7 @@ impl Builder<'_> {
                 None => {
                     let local = self.shorthand_local(init.name);
                     let ty = self.local_ty(local);
-                    self.read(Place::local(self.local(local)), ty)
+                    self.read(self.local_place(local), ty)
                 }
             };
             values[index] = Some(op);
@@ -3060,11 +3111,14 @@ impl Builder<'_> {
     }
 
     fn shorthand_local(&self, name: noev_syntax::Symbol) -> LocalId {
-        // The most recently declared visible local with this name.
+        // The most recently declared visible local or closure capture with this name.
         (0..self.locals.len())
             .rev()
             .map(LocalId::from_index)
-            .find(|&l| self.locals[l.index()].is_some() && self.typed.local(l).name == name)
+            .find(|&l| {
+                (self.locals[l.index()].is_some() || self.capture_places.contains_key(&l))
+                    && self.typed.local(l).name == name
+            })
             .expect("checked: the variable exists")
     }
 }
@@ -3165,7 +3219,7 @@ impl Builder<'_> {
                 if adjoint
                     && let Some(inv) = self.typed.fns[f.index()].adj_fn
                 {
-                    let func = FuncId(inv.index() as u32);
+                    let func = self.func(inv, id);
                     self.terminate_into(
                         Terminator::Call {
                             func,
@@ -3180,10 +3234,11 @@ impl Builder<'_> {
                     && let Some(cfn) = self.typed.fns[f.index()].ctrl_fn
                     && self.ctrl_stack.len() == 1
                     && self.ctrl_stack[0].0.len() == 1
+                    && self.ctrl_stack[0].0[0].1 == Ty::QUBIT
                     && self.ctrl_stack[0].1.is_empty()
                 {
                     // Custom single-control (`unsafe rev fn f(...) ctrl = cfn`).
-                    let ctrl_place = self.ctrl_stack[0].0[0].clone();
+                    let ctrl_place = self.ctrl_stack[0].0[0].0.clone();
                     self.push(Stmt::CtrlPop);
                     let ref_qubit = self.types.reference(false, Ty::QUBIT);
                     let ctrl_ref = self.temp(ref_qubit);
@@ -3197,7 +3252,7 @@ impl Builder<'_> {
                     let mut ctrl_ops = Vec::with_capacity(1 + ops.len());
                     ctrl_ops.push(Operand::Copy(ctrl_ref));
                     ctrl_ops.extend(ops);
-                    let func = FuncId(cfn.index() as u32);
+                    let func = self.func(cfn, id);
                     self.terminate_into(
                         Terminator::Call {
                             func,
@@ -3474,7 +3529,9 @@ impl Builder<'_> {
                     return;
                 };
                 let a_ty = self.ty(first);
+                let a_ty = self.types.deref(a_ty);
                 let b_ty = self.ty(second);
+                let b_ty = self.types.deref(b_ty);
                 let (TyKind::Array(elem_ty, na), TyKind::Array(_, nb)) = (
                     self.types.kind(a_ty).clone(),
                     self.types.kind(b_ty).clone(),

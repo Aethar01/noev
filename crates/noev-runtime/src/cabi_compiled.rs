@@ -1972,24 +1972,33 @@ pub unsafe extern "C" fn noev_rt_dist_most_likely(
     true
 }
 
-/// Returns the number of distinct outcomes in `dist`.
+/// Writes the number of distinct outcomes in `dist` into `*out` (tagged `Int`).
+/// Returns `false` if `dist` is invalid or was not executed.
 ///
 /// # Safety
-/// `rt` must be valid.
+/// `rt` and `out` must be valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn noev_rt_dist_len(rt: *mut NoevRuntime, dist: u64) -> i64 {
+pub unsafe extern "C" fn noev_rt_dist_len(
+    rt: *mut NoevRuntime,
+    dist: u64,
+    out: *mut i64,
+) -> bool {
     let rt = unsafe { &mut *rt };
     let Some(d) = rt.distributions.get(dist as usize) else {
         rt.fail_err(RuntimeError::new("invalid distribution"));
-        return 0;
+        return false;
     };
     if d.not_run {
         rt.fail_err(RuntimeError::unknown(
             "the program reads a `sample`'s results",
         ));
-        return encode_int(rt, Int::Small(0));
+        return false;
     }
-    encode_int(rt, Int::Small(d.outcomes.len() as i64))
+    let val = encode_int(rt, Int::Small(d.outcomes.len() as i64));
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+    true
 }
 
 /// Writes `Vec<(T, Int)>` of `(outcome, count)` pairs from `dist` into `out_ptr`.

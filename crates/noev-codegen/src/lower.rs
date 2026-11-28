@@ -125,7 +125,7 @@ pub fn compile_program(
         }
         ctx.clear();
         ctx.func.signature = fn_signature(module, &mut layouts, func);
-        let facts = analyze_enum_variants(func);
+        let facts = analyze_enum_variants(program, func);
         {
             let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
             let mut lowerer = FnLowerer {
@@ -3837,17 +3837,16 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 self.check_ok(ok);
             }
             DistMethod::Len => {
+                let out_ptr = dst_addr.unwrap_or_else(|| self.alloc_temp_slot(8, 8));
                 let id = self.rt_imports.get(
                     self.module,
                     "noev_rt_dist_len",
-                    &[self.ptr_ty, types::I64],
-                    Some(types::I64),
+                    &[self.ptr_ty, types::I64, self.ptr_ty],
+                    Some(types::I8),
                 )?;
-                let call = self.call_clif(id, &[self.rt_val, dist]);
-                let n = self.builder.inst_results(call)[0];
-                if let Some(dst) = dst_addr {
-                    self.builder.ins().store(MemFlagsData::new(), n, dst, 0);
-                }
+                let call = self.call_clif(id, &[self.rt_val, dist, out_ptr]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
             }
             DistMethod::Outcomes => {
                 let desc_id =

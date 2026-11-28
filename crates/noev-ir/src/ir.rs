@@ -48,6 +48,17 @@ pub struct TestFn {
     pub expect_fail: Option<Option<String>>,
 }
 
+/// One source file's line-start table for debug information.
+#[derive(Clone, Debug)]
+pub struct SourceLineTable {
+    /// The file's path, as diagnostics show it.
+    pub name: String,
+    /// Byte offset of the file's first byte in the compilation's [`noev_syntax::SourceMap`].
+    pub start: u32,
+    /// Relative byte offsets of the start of each 1-based line within the file.
+    pub line_starts: Vec<u32>,
+}
+
 /// A lowered program.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -67,6 +78,29 @@ pub struct Program {
     pub variant_names: Vec<Vec<String>>,
     /// The field names of each enum's variants, for variants with named fields.
     pub variant_fields: Vec<Vec<Vec<String>>>,
+    /// Source file names and line-start tables, for debug info (`-g`).
+    pub source_files: Vec<SourceLineTable>,
+}
+
+impl Program {
+    /// Resolves `span` to `(file_index, 1-based line, 1-based column)`.
+    pub fn location(&self, span: Span) -> Option<(usize, u32, u32)> {
+        if self.source_files.is_empty() || span == Span::default() {
+            return None;
+        }
+        let idx = self
+            .source_files
+            .partition_point(|f| f.start <= span.start)
+            .saturating_sub(1);
+        let file = &self.source_files[idx];
+        let rel = span.start.saturating_sub(file.start);
+        let line_idx = file
+            .line_starts
+            .partition_point(|&s| s <= rel)
+            .saturating_sub(1);
+        let col = rel.saturating_sub(file.line_starts[line_idx]) + 1;
+        Some((idx, (line_idx as u32) + 1, col))
+    }
 }
 
 /// A function's control-flow graph.

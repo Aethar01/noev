@@ -1,0 +1,119 @@
+// Regression tests for PR #2 review fixes across interpreter, Cranelift, and LLVM.
+
+use std::iter::Iterator
+
+fn check_neg_err(x: Int) -> Result<(), String> {
+    if x < 0 {
+        return Err("negative")
+    }
+    Ok(())
+}
+
+fn check_flag(x: Int) -> Result<Bool, String> {
+    if x < 0 {
+        return Err("bad-flag")
+    }
+    Ok(x > 0)
+}
+
+fn try_unit_wrapper(x: Int) -> Result<Int, String> {
+    check_neg_err(x)?
+    Ok(x + 1)
+}
+
+fn try_bool_wrapper(x: Int) -> Result<Bool, String> {
+    let ok = check_flag(x)?
+    Ok(ok)
+}
+
+struct Counter {
+    cur: Int
+    end: Int
+}
+
+impl Iterator for Counter {
+    type Item = Int
+
+    fn next(mut self) -> Option<Int> {
+        if self.cur >= self.end {
+            return None
+        }
+        let v = self.cur
+        self.cur += 1
+        Some(v)
+    }
+}
+
+fn main() {
+    // 1. `break` inside `ctrl !d` must restore negated control `d` back to |0>.
+    let d = |0>
+    let e = |0>
+    let broke = loop {
+        ctrl !d {
+            e.x()
+            break 3
+        }
+    }
+    assert broke == 3
+    assert mv d.measure() == 0
+    assert mv e.measure() == 1
+
+    // 2. `continue` inside `ctrl` must pop the control stack before next iteration.
+    let c = |1>
+    let t = |0>
+    for i in 0..2 {
+        ctrl c {
+            t.x()
+            if i == 0 {
+                continue
+            }
+        }
+    }
+    assert mv c.measure() == 1
+    assert mv t.measure() == 0
+
+    // 3. `?` error payloads on 2-variant enums with zero-sized / small `Ok` payloads.
+    match try_unit_wrapper(-1) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg == "negative" }
+    }
+    match try_bool_wrapper(-2) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg == "bad-flag" }
+    }
+    match try_unit_wrapper(41) {
+        Ok(v) => { assert v == 42 }
+        Err(_) => { assert false }
+    }
+
+    // 4. `for x in ref v` iterates without panicking and keeps `v` usable afterward.
+    let mut v: Vec<Int> = Vec::new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    let mut sum = 0
+    for x in ref v {
+        sum += x
+    }
+    assert sum == 60
+    assert v.len() == 3
+
+    // 5. `for x in mut it` advances the caller's iterator in place.
+    let mut it = Counter { cur: 1, end: 4 }
+    let mut isum = 0
+    for x in mut it {
+        isum += x
+    }
+    assert isum == 6
+    assert it.cur == 4
+
+    // 6. Linear array element reassignment releases the replaced element, not index 0.
+    let mut r = |00>
+    r[1] = |0>
+    r[0].x()
+    let bits = mv r.measure()
+    assert bits[0] == 1
+    assert bits[1] == 0
+
+    print("ok")
+}

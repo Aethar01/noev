@@ -68,6 +68,7 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
     let mut globals = GlobalPool::new();
     let mut decls: BTreeMap<String, String> = BTreeMap::new();
     let mut bodies = String::new();
+    let mut debug = DebugEmitter::new(program, opts.debug_info);
 
     // 1. Emit every IR function (plus C import declarations and C export wrappers).
     for (i, func) in program.functions.iter().enumerate() {
@@ -87,7 +88,7 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
             }
             ExternKind::None | ExternKind::CExport => {}
         }
-        let facts = analyze_enum_variants(func);
+        let facts = analyze_enum_variants(program, func);
         let mut emitter = FnEmitter {
             program,
             func,
@@ -95,6 +96,7 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
             layouts: &mut layouts,
             globals: &mut globals,
             decls: &mut decls,
+            debug: &mut debug,
             opts,
             facts: &facts,
             cur_block: Block(0),
@@ -155,42 +157,139 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
         out.push('\n');
     }
     out.push_str(&bodies);
-    if opts.debug_info {
-        let filename = program
-            .functions
-            .first()
-            .map(|_| "program.nv")
-            .unwrap_or("program.nv");
+    debug.finish(&mut out);
+    Ok(out)
+}
+
+fn llvm_escape_md(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\22"),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+struct DebugEmitter {
+    enabled: bool,
+    file_mds: Vec<usize>,
+    subroutine_ty_md: usize,
+    next_md: usize,
+    defs: String,
+    locs: HashMap<(usize, u32, u32), usize>,
+}
+
+impl DebugEmitter {
+    fn new(program: &Program, enabled: bool) -> Self {
+        let mut this = Self {
+            enabled,
+            file_mds: Vec::new(),
+            subroutine_ty_md: 0,
+            next_md: 3,
+            defs: String::new(),
+            locs: HashMap::new(),
+        };
+        if !enabled {
+            return this;
+        }
+        let files: Vec<&str> = if program.source_files.is_empty() {
+            vec!["program.nv"]
+        } else {
+            program
+                .source_files
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect()
+        };
+        for path_str in &files {
+            let p = std::path::Path::new(path_str);
+            let file_name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(path_str);
+            let dir_name = p
+                .parent()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".");
+            let id = this.next_md;
+            this.next_md += 1;
+            let _ = writeln!(
+                this.defs,
+                "!{id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+                llvm_escape_md(file_name),
+                llvm_escape_md(dir_name)
+            );
+            this.file_mds.push(id);
+        }
+        let sub_ty = this.next_md;
+        let sub_types = sub_ty + 1;
+        this.next_md += 2;
+        this.subroutine_ty_md = sub_ty;
+        let _ = writeln!(this.defs, "!{sub_ty} = !DISubroutineType(types: !{sub_types})");
+        let _ = writeln!(this.defs, "!{sub_types} = !{{null}}");
+        this
+    }
+
+    fn add_subprogram(
+        &mut self,
+        name: &str,
+        linkage_name: &str,
+        location: Option<(usize, u32, u32)>,
+    ) -> Option<(usize, u32, u32)> {
+        if !self.enabled {
+            return None;
+        }
+        let (file_idx, line, col) = location.unwrap_or((0, 1, 1));
+        let file_md = self.file_mds.get(file_idx).copied().unwrap_or(self.file_mds[0]);
+        let sp = self.next_md;
+        self.next_md += 1;
+        let _ = writeln!(
+            self.defs,
+            "!{sp} = distinct !DISubprogram(name: \"{}\", linkageName: \"{}\", scope: !{file_md}, file: !{file_md}, line: {line}, type: !{}, scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)",
+            llvm_escape_md(name),
+            llvm_escape_md(linkage_name),
+            self.subroutine_ty_md
+        );
+        Some((sp, line, col))
+    }
+
+    fn location(&mut self, sp: usize, line: u32, col: u32) -> usize {
+        if let Some(&id) = self.locs.get(&(sp, line, col)) {
+            return id;
+        }
+        let id = self.next_md;
+        self.next_md += 1;
+        let _ = writeln!(
+            self.defs,
+            "!{id} = !DILocation(line: {line}, column: {col}, scope: !{sp})"
+        );
+        self.locs.insert((sp, line, col), id);
+        id
+    }
+
+    fn finish(self, out: &mut String) {
+        if !self.enabled {
+            return;
+        }
+        let primary_file = self.file_mds[0];
         out.push_str("\n!llvm.dbg.cu = !{!0}\n");
         out.push_str("!llvm.module.flags = !{!1, !2}\n");
         let _ = writeln!(
             out,
-            "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !3, producer: \"noev {}\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)",
+            "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !{primary_file}, producer: \"noev {}\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)",
             env!("CARGO_PKG_VERSION")
         );
         out.push_str("!1 = !{i32 2, !\"Dwarf Version\", i32 4}\n");
         out.push_str("!2 = !{i32 2, !\"Debug Info Version\", i32 3}\n");
-        let _ = writeln!(
-            out,
-            "!3 = !DIFile(filename: \"{filename}\", directory: \".\")"
-        );
-        out.push_str("!4 = !DISubroutineType(types: !5)\n");
-        out.push_str("!5 = !{null}\n");
-        for (i, func) in program.functions.iter().enumerate() {
-            if matches!(func.extern_kind, ExternKind::Host | ExternKind::CImport) {
-                continue;
-            }
-            let md_id = 10 + i;
-            let safe_name = func.name.replace('"', "\\\"");
-            let _ = writeln!(
-                out,
-                "!{md_id} = distinct !DISubprogram(name: \"{safe_name}\", linkageName: \"__noev_fn_{i}\", scope: !3, file: !3, line: {}, type: !4, scopeLine: {}, spFlags: DISPFlagDefinition, unit: !0)",
-                i + 1,
-                i + 1
-            );
-        }
+        out.push_str(&self.defs);
     }
-    Ok(out)
 }
 
 fn emit_fn_sig_params(
@@ -658,6 +757,7 @@ struct FnEmitter<'a, 'p> {
     layouts: &'a mut LayoutCache<'p>,
     globals: &'a mut GlobalPool,
     decls: &'a mut BTreeMap<String, String>,
+    debug: &'a mut DebugEmitter,
     opts: &'a CodegenOptions,
     facts: &'a [HashMap<PlaceKey, u32>],
     cur_block: Block,
@@ -723,7 +823,33 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
         );
     }
 
+    fn annotate_dbg(&mut self, start: usize, loc_md: Option<usize>) {
+        let Some(loc) = loc_md else {
+            return;
+        };
+        if start >= self.body.len() {
+            return;
+        }
+        let tail = self.body.split_off(start);
+        for line in tail.split_inclusive('\n') {
+            if line.starts_with("  ") && !line.trim_start().starts_with(';') {
+                let trimmed = line.strip_suffix('\n').unwrap_or(line);
+                self.body.push_str(trimmed);
+                let _ = writeln!(self.body, ", !dbg !{loc}");
+            } else {
+                self.body.push_str(line);
+            }
+        }
+    }
+
     fn emit_function(&mut self, out: &mut String) -> Result<(), CodegenError> {
+        let dbg_sp = self.debug.add_subprogram(
+            &self.func.name,
+            &format!("__noev_fn_{}", self.func_index),
+            self.program.location(self.func.span),
+        );
+        let fn_loc = dbg_sp.map(|(sp, line, col)| self.debug.location(sp, line, col));
+
         let params = emit_fn_sig_params(self.layouts, self.func);
         let param_list: Vec<String> = params.iter().map(|(ty, n)| format!("{ty} {n}")).collect();
         self.has_ret_ptr = self.layouts.layout(self.func.locals[0].ty).size > 0;
@@ -740,6 +866,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             }
         }
 
+        let prologue_start = self.body.len();
         // Copy incoming arguments into local slots.
         for i in 1..=self.func.params {
             let l = self.layouts.layout(self.func.locals[i].ty);
@@ -786,17 +913,35 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             );
         }
         self.body.push_str("  ret i8 0\n");
+        self.annotate_dbg(prologue_start, fn_loc);
 
         // Emit each IR basic block.
         for bi in 0..self.func.blocks.len() {
             self.cur_block = Block(bi as u32);
             let _ = writeln!(self.body, "bb{bi}:");
             let stmts = self.func.blocks[bi].stmts.clone();
+            let spans = self.func.blocks[bi].spans.clone();
             let term = self.func.blocks[bi].term.clone();
-            for stmt in &stmts {
+            let mut last_loc = fn_loc;
+            for (si, stmt) in stmts.iter().enumerate() {
+                let loc = match dbg_sp {
+                    Some((sp, _, _)) => spans
+                        .get(si)
+                        .and_then(|&s| self.program.location(s))
+                        .map(|(_, line, col)| self.debug.location(sp, line, col))
+                        .or(fn_loc),
+                    None => None,
+                };
+                if loc.is_some() {
+                    last_loc = loc;
+                }
+                let start = self.body.len();
                 self.emit_stmt(stmt)?;
+                self.annotate_dbg(start, loc);
             }
+            let start = self.body.len();
             self.emit_term(&term)?;
+            self.annotate_dbg(start, last_loc);
         }
 
         let size_attr = match self.opts.effective_llvm_opt() {
@@ -804,14 +949,20 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             crate::LlvmOpt::Oz => " minsize optsize",
             _ => "",
         };
-        let dbg_attr = if self.opts.debug_info {
-            format!(" !dbg !{}", 10 + self.func_index)
+        let noinline_attr = if self.opts.debug_info
+            && self.program.main == Some(FuncId(self.func_index as u32))
+        {
+            " noinline"
         } else {
-            String::new()
+            ""
+        };
+        let dbg_attr = match dbg_sp {
+            Some((sp, _, _)) => format!(" !dbg !{sp}"),
+            None => String::new(),
         };
         let _ = writeln!(
             out,
-            "\ndefine internal i8 @__noev_fn_{}({}){size_attr}{dbg_attr} {{",
+            "\ndefine internal i8 @__noev_fn_{}({}){size_attr}{noinline_attr}{dbg_attr} {{",
             self.func_index,
             param_list.join(", ")
         );
@@ -3927,18 +4078,20 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 self.check_ok(&ok);
             }
             DistMethod::Len => {
+                let out_ptr = match dst_addr {
+                    Some(d) => d.to_string(),
+                    None => self.alloca_bytes(8, 8),
+                };
                 self.declare(
                     "noev_rt_dist_len",
-                    "declare i64 @noev_rt_dist_len(ptr, i64)",
+                    "declare i8 @noev_rt_dist_len(ptr, i64, ptr)",
                 );
-                let n = self.fresh();
+                let ok = self.fresh();
                 let _ = writeln!(
                     self.body,
-                    "  {n} = call i64 @noev_rt_dist_len(ptr %rt, i64 {dist})"
+                    "  {ok} = call i8 @noev_rt_dist_len(ptr %rt, i64 {dist}, ptr {out_ptr})"
                 );
-                if let Some(dst) = dst_addr {
-                    let _ = writeln!(self.body, "  store i64 {n}, ptr {dst}, align 8");
-                }
+                self.check_ok(&ok);
             }
             DistMethod::Outcomes => {
                 let desc = self.globals.type_desc(self.program, self.layouts, dst_ty);
