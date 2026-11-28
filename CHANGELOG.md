@@ -7,6 +7,8 @@ before 1.0.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-28
+
 ### Tooling
 
 - Added target real-time / loop-bound capability checking (`max_loop_iterations` and `realtime_classical` in target descriptions) and `-g` / `--debug` DWARF debug info emission in LLVM and Cranelift codegen.
@@ -481,6 +483,7 @@ compiler that checks, runs and exports it.
 - A tree-sitter grammar (`editors/tree-sitter-noev`) with highlight, indent and fold queries,
   and Neovim runtime files (`editors/nvim`).
 
+[0.6.0]: https://github.com/Aethar01/noev/releases/tag/v0.6.0
 [0.5.1]: https://github.com/Aethar01/noev/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Aethar01/noev/releases/tag/v0.5.0
 [0.4.2]: https://github.com/Aethar01/noev/releases/tag/v0.4.2
