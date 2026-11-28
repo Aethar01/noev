@@ -813,6 +813,10 @@ struct ClosureCtx {
     scope_mark: usize,
     /// Outer locals captured so far: `(outer, inner, ty, span)`.
     captures: Vec<(LocalId, LocalId, Ty, Span)>,
+    /// True when the closure has neither an explicit `-> Ret` nor an expected return type.
+    unannotated_ret: bool,
+    /// Inferred return type from `return expr` statements inside an unannotated closure.
+    inferred_ret: Option<Ty>,
 }
 
 /// A raw borrow annotation collected while resolving a function's return type.
@@ -1325,10 +1329,8 @@ impl<'a> Checker<'a> {
                     "a `const` item must have a classical copyable type",
                 );
             }
-            if !self.t.types.is_wildcard(resolved_ty)
-                && matches!(self.t.types.kind(resolved_ty), TyKind::Ref { .. })
-            {
-                self.error(ast.ty(ty).span, "a `const` item cannot have a reference type");
+            if !self.t.types.is_wildcard(resolved_ty) && self.t.types.has_ref(resolved_ty) {
+                self.error(ast.ty(ty).span, "a `const` item cannot contain a reference type");
             }
             let int_val = if resolved_ty == Ty::INT {
                 self.eval_const_int(item)
@@ -3434,6 +3436,33 @@ impl<'a> Checker<'a> {
                 true
             }
             StmtKind::Return(value) => {
+                if let Some(ctx) = self.closure_stack.last()
+                    && ctx.unannotated_ret
+                {
+                    let val_ty = match value {
+                        Some(v) => self.expr(v, Expect::None),
+                        None => Ty::UNIT,
+                    };
+                    let prev = self.closure_stack.last().and_then(|c| c.inferred_ret);
+                    if let Some(prev) = prev {
+                        if !self.t.types.is_wildcard(val_ty)
+                            && !self.t.types.is_wildcard(prev)
+                            && val_ty != prev
+                        {
+                            let msg = format!(
+                                "mismatched return types in closure: expected {}, found {}",
+                                self.show(prev),
+                                self.show(val_ty)
+                            );
+                            self.error(stmt.span, msg);
+                        }
+                    } else if !self.t.types.is_wildcard(val_ty)
+                        && let Some(ctx) = self.closure_stack.last_mut()
+                    {
+                        ctx.inferred_ret = Some(val_ty);
+                    }
+                    return true;
+                }
                 match value {
                     Some(value) => {
                         self.expr(value, Expect::Ty(self.ret));
@@ -4351,11 +4380,29 @@ impl<'a> Checker<'a> {
                             }
                             elem
                         }
-                        TyKind::Vec(elem) => elem,
+                        TyKind::Vec(elem) => {
+                            if self.t.types.linearity(elem) != Kind::Copyable {
+                                self.error(
+                                    self.ast.expr(iter).span,
+                                    "cannot iterate by value over a `Vec` of non-`Copy` elements",
+                                )
+                                .help = Some("iterate by index instead: `for i in 0..v.len()`".into());
+                            }
+                            elem
+                        }
                         _ => {
                             if let Some(iter_id) = self.t.types.iter_trait
                                 && self.implements(base, TraitId(iter_id), None)
                             {
+                                if matches!(
+                                    *self.t.types.kind(iter_ty),
+                                    TyKind::Ref { mutable: false, .. }
+                                ) {
+                                    self.error(
+                                        self.ast.expr(iter).span,
+                                        "cannot iterate over an immutable `ref` iterator because `Iterator::next` takes `mut self`",
+                                    );
+                                }
                                 let next_fn = self.t.traits[iter_id as usize].fns[0];
                                 self.t.callees[id.index()] = Some(Callee::Fn(next_fn));
                                 self.record_call(id, next_fn, vec![base]);
@@ -4462,6 +4509,17 @@ impl<'a> Checker<'a> {
             self.error(span, "`?` cannot be used inside a `with`/`do` block");
         } else if self.in_adj > 0 {
             self.error(span, "`?` cannot be used inside an `adj` block");
+        } else if self
+            .closure_stack
+            .last()
+            .is_some_and(|c| c.unannotated_ret)
+        {
+            self.error(
+                span,
+                "`?` inside a closure requires an explicit `Option` or `Result` return type",
+            )
+            .help = Some("annotate the closure's return type, e.g. `|x| -> Option<Int> { … }`".into());
+            return Ty::ERROR;
         }
         if self.t.types.is_wildcard(ty) {
             return Ty::ERROR;
@@ -7691,8 +7749,17 @@ impl<'a> Checker<'a> {
         if self.t.types.is_wildcard(base) {
             return Ty::ERROR;
         }
-        if base != arr_ty && self.t.types.linearity(base) == Kind::Copyable {
-            self.coerce(arg, arr_ty, base);
+        if base != arr_ty {
+            if self.t.types.linearity(base) == Kind::Copyable {
+                self.coerce(arg, arr_ty, base);
+            } else {
+                self.error(
+                    self.ast.expr(arg).span,
+                    "`split` takes an owned array, not a reference to non-`Copy` elements",
+                )
+                .help = Some("pass the owned array with `mv`".into());
+                return Ty::ERROR;
+            }
         }
         let (elem, len) = match *self.t.types.kind(base) {
             TyKind::Array(elem, n) => (elem, self.t.types.intern(TyKind::Size(n))),
@@ -7776,8 +7843,18 @@ impl<'a> Checker<'a> {
                 };
                 let at = self.expr(a, Expect::None);
                 let ab = self.t.types.deref(at);
-                if ab != at && self.t.types.linearity(ab) == Kind::Copyable {
-                    self.coerce(a, at, ab);
+                if ab != at {
+                    if self.t.types.linearity(ab) == Kind::Copyable {
+                        self.coerce(a, at, ab);
+                    } else {
+                        self.error(
+                            self.ast.expr(a).span,
+                            "`concat` takes an owned array, not a reference to non-`Copy` elements",
+                        )
+                        .help = Some("pass the owned array with `mv`".into());
+                        self.expr(b, Expect::None);
+                        return Ty::ERROR;
+                    }
                 }
                 (a, ab, b)
             }
@@ -7801,8 +7878,17 @@ impl<'a> Checker<'a> {
         if self.t.types.is_wildcard(b_base) {
             return Ty::ERROR;
         }
-        if b_base != b_ty && self.t.types.linearity(b_base) == Kind::Copyable {
-            self.coerce(b_expr, b_ty, b_base);
+        if b_base != b_ty {
+            if self.t.types.linearity(b_base) == Kind::Copyable {
+                self.coerce(b_expr, b_ty, b_base);
+            } else {
+                self.error(
+                    self.ast.expr(b_expr).span,
+                    "`concat` takes an owned array, not a reference to non-`Copy` elements",
+                )
+                .help = Some("pass the owned array with `mv`".into());
+                return Ty::ERROR;
+            }
         }
         let (elem_b, len_b) = match *self.t.types.kind(b_base) {
             TyKind::Array(elem, n) => (elem, self.t.types.intern(TyKind::Size(n))),
@@ -7877,9 +7963,14 @@ impl<'a> Checker<'a> {
         let mut param_locals = Vec::with_capacity(param_list.len());
 
         let scope_mark = self.scope.len();
+        let explicit_ret = ret.map(|t| self.resolve_type(t));
+        let expected_ret = explicit_ret.or_else(|| expected_sig.as_ref().and_then(|(_, r)| *r));
+        let unannotated_ret = expected_ret.is_none();
         self.closure_stack.push(ClosureCtx {
             scope_mark,
             captures: Vec::new(),
+            unannotated_ret,
+            inferred_ret: None,
         });
 
         for (i, p) in param_list.iter().enumerate() {
@@ -7904,9 +7995,6 @@ impl<'a> Checker<'a> {
             param_locals.push(local);
         }
 
-        let explicit_ret = ret.map(|t| self.resolve_type(t));
-        let expected_ret = explicit_ret.or_else(|| expected_sig.and_then(|(_, r)| r));
-
         let saved_ret = std::mem::replace(&mut self.ret, expected_ret.unwrap_or(Ty::ERROR));
         let saved_loops = std::mem::take(&mut self.loop_stack);
         let saved_runs = std::mem::replace(&mut self.runs, 0);
@@ -7919,10 +8007,24 @@ impl<'a> Checker<'a> {
             _ => Expect::None,
         };
         let body_ty = self.expr(body, body_expect);
+        let ctx = self.closure_stack.pop().expect("balanced closure stack");
         let ret_ty = match explicit_ret {
             Some(r) => r,
             None => {
-                if self.t.types.is_wildcard(body_ty) {
+                if let Some(inferred) = ctx.inferred_ret {
+                    if !self.t.types.is_wildcard(body_ty)
+                        && body_ty != Ty::NEVER
+                        && body_ty != inferred
+                    {
+                        let msg = format!(
+                            "mismatched return types in closure: expected {}, found {}",
+                            self.show(inferred),
+                            self.show(body_ty)
+                        );
+                        self.error(self.ast.expr(body).span, msg);
+                    }
+                    inferred
+                } else if self.t.types.is_wildcard(body_ty) {
                     expected_ret.unwrap_or(Ty::UNIT)
                 } else {
                     body_ty
@@ -7936,7 +8038,6 @@ impl<'a> Checker<'a> {
         self.in_with = saved_with;
         self.in_adj = saved_adj;
         self.scope.truncate(scope_mark);
-        let ctx = self.closure_stack.pop().expect("balanced closure stack");
 
         // Classify captures and derive highest satisfied function trait (`Fn`, `FnMut`, `FnOnce`).
         let mut kind = crate::ty::FnKind::Fn;
@@ -7981,8 +8082,21 @@ impl<'a> Checker<'a> {
         // Build anonymous struct holding the capture environment.
         let struct_id = StructId::from_index(self.t.types.structs.len());
         let owner_fn = self.current_fn.unwrap_or(FnId::from_index(0));
-        let env_generics = self.t.fns[owner_fn.index()].generics.clone();
-        let cname = self.ast.function(owner_fn).name;
+        let (env_generics, cname) = match self.current_fn {
+            Some(f) => (
+                self.t.fns[f.index()].generics.clone(),
+                self.ast.function(f).name,
+            ),
+            None => {
+                let fallback = self
+                    .ast
+                    .symbols
+                    .get("main")
+                    .or_else(|| self.ast.all_fns().first().map(|f| f.name))
+                    .unwrap_or_else(|| self.ast.symbols.get("_").expect("interned"));
+                (Vec::new(), fallback)
+            }
+        };
         self.t.types.structs.push(crate::ty::StructDef {
             name: cname,
             span,
@@ -8183,10 +8297,34 @@ impl<'a> Checker<'a> {
             ExprKind::Adj(e)
             | ExprKind::Try(e)
             | ExprKind::Unary { operand: e, .. }
-            | ExprKind::BraTest { operand: e, .. }
             | ExprKind::Field { base: e, .. }
             | ExprKind::TupleIndex { base: e, .. } => {
                 self.scan_expr_usage(e, inner, mutated, moved);
+            }
+            ExprKind::BraTest { operand, parts, .. } => {
+                if self.place_is_local(operand, inner) {
+                    *moved = true;
+                }
+                self.scan_expr_usage(operand, inner, mutated, moved);
+                for &p in self.ast.list(parts) {
+                    if let noev_syntax::ast::KetPart::Value(e) = p {
+                        self.scan_expr_usage(e, inner, mutated, moved);
+                    }
+                }
+            }
+            ExprKind::PrepTest { prep, operand } => {
+                if self.place_is_local(operand, inner) {
+                    *moved = true;
+                }
+                self.scan_expr_usage(prep, inner, mutated, moved);
+                self.scan_expr_usage(operand, inner, mutated, moved);
+            }
+            ExprKind::Str(parts) => {
+                for p in self.ast.list(parts) {
+                    if let noev_syntax::ast::StrPart::Value { expr, .. } = *p {
+                        self.scan_expr_usage(expr, inner, mutated, moved);
+                    }
+                }
             }
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.scan_expr_usage(lhs, inner, mutated, moved);

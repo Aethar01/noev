@@ -628,7 +628,9 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                     out.push(Node::Expr(m));
                 }
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => out.push(Node::Expr(e)),
+            StmtKind::Return(Some(e))
+            | StmtKind::Break(Some(e))
+            | StmtKind::Expr { expr: e, .. } => out.push(Node::Expr(e)),
             _ => {}
         },
         Node::Expr(e) => {
@@ -1379,6 +1381,11 @@ impl<'a> Walker<'a> {
                     let mut guard_tainted = false;
                     if let Some(g) = arm.guard {
                         guard_tainted = self.expr(g, before);
+                        if guard_tainted && before {
+                            self.info.feedback = true;
+                            let result = self.recordable_control(id, g, &[Node::Expr(arm.body)], false);
+                            self.control(id, result);
+                        }
                     }
                     self.control += u32::from(guard_tainted);
                     tainted |= self.expr(arm.body, before);

@@ -34,8 +34,9 @@ extern "C" {
 #define NOEV_CAP_READ_STATE         (1u << 0)
 #define NOEV_CAP_CHECK_RELEASE      (1u << 1)
 #define NOEV_CAP_EXACT_EXPECTATIONS (1u << 2)
-#define NOEV_CAP_SAMPLE_STATE       (1u << 3)
-#define NOEV_CAP_FOREIGN_WHILE_LIVE (1u << 4)
+#define NOEV_CAP_SAMPLE_STATE           (1u << 3)
+#define NOEV_CAP_FOREIGN_WHILE_LIVE     (1u << 4)
+#define NOEV_CAP_NO_REALTIME_CLASSICAL  (1u << 5)
 
 /*
  * Core gate IDs for gate-level sessions (`session_apply`).

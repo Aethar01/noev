@@ -93,8 +93,8 @@ impl TargetCapabilities {
     pub const BIT_SAMPLE_STATE: u32 = 1 << 3;
     /// Bitmask bit for `foreign_while_live`.
     pub const BIT_FOREIGN_WHILE_LIVE: u32 = 1 << 4;
-    /// Bitmask bit for `realtime_classical`.
-    pub const BIT_REALTIME_CLASSICAL: u32 = 1 << 5;
+    /// Bitmask bit indicating `realtime_classical = false` (bit 0 = supported for ABI v1 backwards compatibility).
+    pub const BIT_NO_REALTIME_CLASSICAL: u32 = 1 << 5;
 
     /// Encodes capabilities as a C ABI bitmask.
     pub fn to_bits(self) -> u32 {
@@ -114,8 +114,8 @@ impl TargetCapabilities {
         if self.foreign_while_live {
             bits |= Self::BIT_FOREIGN_WHILE_LIVE;
         }
-        if self.realtime_classical {
-            bits |= Self::BIT_REALTIME_CLASSICAL;
+        if !self.realtime_classical {
+            bits |= Self::BIT_NO_REALTIME_CLASSICAL;
         }
         bits
     }
@@ -128,7 +128,7 @@ impl TargetCapabilities {
             exact_expectations: (bits & Self::BIT_EXACT_EXPECTATIONS) != 0,
             sample_state: (bits & Self::BIT_SAMPLE_STATE) != 0,
             foreign_while_live: (bits & Self::BIT_FOREIGN_WHILE_LIVE) != 0,
-            realtime_classical: (bits & Self::BIT_REALTIME_CLASSICAL) != 0,
+            realtime_classical: (bits & Self::BIT_NO_REALTIME_CLASSICAL) == 0,
         }
     }
 }
@@ -815,16 +815,27 @@ impl TargetWalker<'_> {
                 }
             }
             ExprKind::While { cond, body } => {
-                if self.any_live
-                    && let Some(limit) = self.target.max_loop_iterations
-                {
-                    self.diags.push(Diagnostic::error(
-                        node.span,
-                        format!(
-                            "unbounded `while` loop while qubits are live exceeds target `{}` real-time loop bound ({limit})",
-                            self.target.name
-                        ),
-                    ));
+                if self.any_live {
+                    if !self.target.capabilities.realtime_classical
+                        && self.expr_mentions_bit(cond)
+                    {
+                        self.diags.push(Diagnostic::error(
+                            node.span,
+                            format!(
+                                "real-time classical loop on a measurement result while qubits are live is not supported by target `{}`",
+                                self.target.name
+                            ),
+                        ));
+                    }
+                    if let Some(limit) = self.target.max_loop_iterations {
+                        self.diags.push(Diagnostic::error(
+                            node.span,
+                            format!(
+                                "unbounded `while` loop while qubits are live exceeds target `{}` real-time loop bound ({limit})",
+                                self.target.name
+                            ),
+                        ));
+                    }
                 }
                 self.expr(cond);
                 self.block(body);
@@ -852,20 +863,30 @@ impl TargetWalker<'_> {
             } => {
                 if self.any_live
                     && let Some(limit) = self.target.max_loop_iterations
-                    && let (Some(a), Some(b)) = (self.const_int(start), self.const_int(end))
                 {
-                    let iters = if inclusive {
-                        if b >= a { (b - a) as u64 + 1 } else { 0 }
-                    } else if b > a {
-                        (b - a) as u64
+                    if let (Some(a), Some(b)) = (self.const_int(start), self.const_int(end)) {
+                        let span_len = i128::from(b) - i128::from(a);
+                        let iters: u128 = if inclusive {
+                            if span_len >= 0 { (span_len as u128) + 1 } else { 0 }
+                        } else if span_len > 0 {
+                            span_len as u128
+                        } else {
+                            0
+                        };
+                        if iters > u128::from(limit) {
+                            self.diags.push(Diagnostic::error(
+                                node.span,
+                                format!(
+                                    "loop runs {iters} iterations while qubits are live, exceeding target `{}` limit of {limit}",
+                                    self.target.name
+                                ),
+                            ));
+                        }
                     } else {
-                        0
-                    };
-                    if iters > limit {
                         self.diags.push(Diagnostic::error(
                             node.span,
                             format!(
-                                "loop runs {iters} iterations while qubits are live, exceeding target `{}` limit of {limit}",
+                                "dynamically bounded `for` loop while qubits are live cannot be verified against target `{}` real-time loop bound ({limit})",
                                 self.target.name
                             ),
                         ));
@@ -876,13 +897,66 @@ impl TargetWalker<'_> {
                 self.block(body);
             }
             ExprKind::ForEach { iter, body, .. } => {
+                if self.any_live
+                    && let Some(limit) = self.target.max_loop_iterations
+                {
+                    let len = match *self.typed.types.kind(self.typed.types.deref(self.typed.ty(iter))) {
+                        TyKind::Array(_, n) => Some(n),
+                        _ => None,
+                    };
+                    match len {
+                        Some(n) if n > limit => {
+                            self.diags.push(Diagnostic::error(
+                                node.span,
+                                format!(
+                                    "loop runs {n} iterations while qubits are live, exceeding target `{}` limit of {limit}",
+                                    self.target.name
+                                ),
+                            ));
+                        }
+                        None => {
+                            self.diags.push(Diagnostic::error(
+                                node.span,
+                                format!(
+                                    "dynamically bounded `for` loop while qubits are live cannot be verified against target `{}` real-time loop bound ({limit})",
+                                    self.target.name
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 self.expr(iter);
                 self.block(body);
             }
             ExprKind::Match { scrutinee, arms } => {
+                if self.any_live
+                    && !self.target.capabilities.realtime_classical
+                    && self.expr_mentions_bit(scrutinee)
+                {
+                    self.diags.push(Diagnostic::error(
+                        node.span,
+                        format!(
+                            "real-time classical `match` on a measurement result while qubits are live is not supported by target `{}`",
+                            self.target.name
+                        ),
+                    ));
+                }
                 self.expr(scrutinee);
                 for arm in self.ast.list(arms) {
                     if let Some(g) = arm.guard {
+                        if self.any_live
+                            && !self.target.capabilities.realtime_classical
+                            && self.expr_mentions_bit(g)
+                        {
+                            self.diags.push(Diagnostic::error(
+                                self.ast.expr(g).span,
+                                format!(
+                                    "real-time classical guard on a measurement result while qubits are live is not supported by target `{}`",
+                                    self.target.name
+                                ),
+                            ));
+                        }
                         self.expr(g);
                     }
                     self.expr(arm.body);

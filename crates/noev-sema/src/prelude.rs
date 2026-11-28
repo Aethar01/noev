@@ -211,7 +211,43 @@ impl StdOp {
 
     /// Whether the operation is pure classical (allowed in reversible contexts).
     pub fn reversible(self) -> bool {
-        (self as u32) < 40
+        use StdOp::*;
+        matches!(
+            self,
+            VecNew
+                | VecWithCapacity
+                | VecLen
+                | VecIsEmpty
+                | VecGet
+                | VecIndex
+                | VecPush
+                | VecPop
+                | VecSet
+                | VecClear
+                | VecExtend
+                | VecClone
+                | StrLen
+                | StrIsEmpty
+                | StrContains
+                | StrStartsWith
+                | StrEndsWith
+                | StrFind
+                | StrTrim
+                | StrReplace
+                | StrSubstring
+                | StrToUpper
+                | StrToLower
+                | StrRepeat
+                | StrSplit
+                | StrLines
+                | StrChars
+                | StrJoin
+                | StrAsBytes
+                | StrFromUtf8
+                | StrParseInt
+                | StrParseFloat
+                | StrConcat
+        )
     }
 
     /// Whether this operation performs OS/IO side effects (disallowed in recorded circuits).
