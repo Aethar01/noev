@@ -387,3 +387,42 @@ pub const QUBITS: Int = 4
     (type_path
       (type_identifier))
     (integer)))
+
+================================================================================
+Try operator
+================================================================================
+
+fn f(s: String) -> Result<Int, String> {
+    let n = s.parse_int()?
+    Ok(n)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (generic_type
+      (type_path
+        (type_identifier))
+      (type_path
+        (type_identifier))
+      (type_path
+        (type_identifier)))
+    (block
+      (let_declaration
+        (identifier)
+        (try_expression
+          (method_call_expression
+            (identifier)
+            (method_identifier)
+            (arguments))))
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier))))))

@@ -115,6 +115,7 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
         ExprKind::Binary { op, lhs, rhs } => format!("({} {} {})", op.as_str(), e(lhs), e(rhs)),
         ExprKind::Own { kind, place } => format!("({} {})", kind.as_str(), e(place)),
         ExprKind::Adj(call) => format!("(adj {})", e(call)),
+        ExprKind::Try(inner) => format!("(? {})", e(inner)),
         ExprKind::Overlap {
             bra,
             ket,
@@ -900,4 +901,10 @@ fn const_item() {
     let parsed = parse("pub const N: Int = 4\nconst PI2: Float = 6.28\n");
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     assert_eq!(parsed.ast.all_items().len(), 2);
+}
+
+#[test]
+fn try_operator() {
+    assert_eq!(expr("a.parse_int()?"), "(? (method a parse_int ))");
+    assert_eq!(expr("mv opt?"), "(? (mv opt))");
 }

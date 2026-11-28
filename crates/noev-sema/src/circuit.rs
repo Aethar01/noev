@@ -665,7 +665,7 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                     push(rhs);
                 }
                 ExprKind::Own { place, .. } => push(place),
-                ExprKind::Adj(call) => push(call),
+                ExprKind::Adj(call) | ExprKind::Try(call) => push(call),
                 ExprKind::BraTest { operand, parts, .. } => {
                     crate::ownership::label_values(ast, parts).for_each(&mut push);
                     push(operand);
@@ -1271,6 +1271,16 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.call(id, before),
             ExprKind::Adj(call) => self.expr(call, before),
+            ExprKind::Try(inner) => {
+                let tainted = self.expr(inner, before);
+                if tainted && before {
+                    self.unsupported(
+                        expr.span,
+                        "an early return with `?` depends on a measurement".into(),
+                    );
+                }
+                tainted
+            }
             // A separate run: its results are known before this run continues.
             ExprKind::Sample { shots, .. } => {
                 if self.expr(shots, before) && before {

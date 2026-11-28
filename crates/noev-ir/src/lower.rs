@@ -1020,9 +1020,18 @@ impl Builder<'_> {
         match stmt.kind {
             StmtKind::Let { pat, init, .. } => match ast.pat(pat).kind {
                 ast::PatKind::Name(_) => {
-                    let local = self.typed.pat_locals[pat.index()].expect("checked");
-                    let local = self.declare(local);
+                    let local_id = self.typed.pat_locals[pat.index()].expect("checked");
+                    let scope_len = self.linear_scope.len();
+                    let local = self.declare(local_id);
+                    // Defer adding the new linear binding to `linear_scope` until after `init`
+                    // completes, so an early return inside `init` (such as `?` or `return`)
+                    // never releases an uninitialised variable.
+                    let deferred = (self.linear_scope.len() > scope_len)
+                        .then(|| self.linear_scope.pop().expect("pushed"));
                     self.expr_into(init, Some(Place::local(local)));
+                    if let Some(entry) = deferred {
+                        self.linear_scope.push(entry);
+                    }
                 }
                 _ => {
                     let temp = {
@@ -1937,6 +1946,42 @@ impl Builder<'_> {
                 } else {
                     self.call(call, dest, true);
                 }
+            }
+            ExprKind::Try(inner) => {
+                let inner_ty = self.ty(inner);
+                let val = self.temp(inner_ty);
+                self.expr_into(inner, Some(val.clone()));
+                let tag = self.temp(Ty::INT);
+                self.assign(tag.clone(), Rvalue::Tag(Operand::Copy(val.clone())));
+                let is_ok = self.compare(Operand::Copy(tag), Operand::Const(Const::Int(0)));
+                let ok_block = self.new_block();
+                let err_block = self.new_block();
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: is_ok,
+                        then: ok_block,
+                        otherwise: err_block,
+                        control: None,
+                    },
+                    err_block,
+                );
+                // Early return: `None` (no payload) or `Err(e)` (1 payload field).
+                let is_result = self
+                    .types
+                    .variants(inner_ty)
+                    .is_some_and(|v| v.get(1).is_some_and(|err| !err.data.is_empty()));
+                let err_rval = if is_result {
+                    Rvalue::Variant(1, vec![Operand::Copy(val.with(Proj::Field(0)))])
+                } else {
+                    Rvalue::Variant(1, Vec::new())
+                };
+                self.assign(Place::local(Local(0)), err_rval);
+                self.release_scope(0);
+                self.terminate(Terminator::Return);
+                // Success path: unwrap field 0 into `dest`.
+                self.current = ok_block;
+                self.diverged = false;
+                self.set(&dest, Rvalue::Use(Operand::Copy(val.with(Proj::Field(0)))));
             }
             ExprKind::Unary { op, operand } => {
                 let x = self.deref_operand(operand);

@@ -98,6 +98,7 @@ pub enum TokenKind {
     Dot,
     DotDot,
     DotDotEq,
+    Question,
     Comma,
     Semi,
     Colon,
@@ -175,6 +176,7 @@ impl TokenKind {
         matches!(
             self,
             Ident | Int | Float | Imag | Ket | Str | True | False | SelfValue | RParen | RBracket
+                | Question
         )
     }
 
@@ -202,6 +204,7 @@ impl TokenKind {
             self,
             Dot | DotDot
                 | DotDotEq
+                | Question
                 | ColonColon
                 | Colon
                 | Comma

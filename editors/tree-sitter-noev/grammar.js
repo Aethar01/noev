@@ -486,8 +486,11 @@ module.exports = grammar({
         $.index_expression,
         $.call_expression,
         $.method_call_expression,
+        $.try_expression,
         $._primary,
       ),
+
+    try_expression: ($) => prec(PREC.postfix, seq(field('value', $._postfix), '?')),
 
     field_expression: ($) =>
       prec(

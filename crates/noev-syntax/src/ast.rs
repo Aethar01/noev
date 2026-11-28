@@ -929,8 +929,10 @@ pub enum ExprKind {
         /// The place it applies to.
         place: ExprId,
     },
-    /// `adj call`.
+    /// `adj call` or `adj { … }`.
     Adj(ExprId),
+    /// `expr?`: unwrap `Option<T>` / `Result<T, E>` or return early with `None` / `Err(e)`.
+    Try(ExprId),
     /// `<s| operand`: a measurement test.
     BraTest {
         /// The bra literal, including `<` and `|`.

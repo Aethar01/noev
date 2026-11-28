@@ -1,0 +1,17 @@
+// Valid `?` on Option and Result, including moving an Option<Qubit> and auto-releasing |0>.
+fn ok_opt(x: Option<Int>) -> Option<Int> {
+    let q = |0>
+    let n = x?
+    // `q` is provably in |0>, so it auto-releases on early return and normal exit.
+    Some(n + 1)
+}
+
+fn ok_res(s: String) -> Result<Int, String> {
+    let n = s.parse_int()?
+    Ok(n)
+}
+
+fn ok_linear(opt: Option<Qubit>) -> Option<Bit> {
+    let q = mv opt?
+    Some(mv q.measure())
+}

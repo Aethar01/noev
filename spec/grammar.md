@@ -134,7 +134,7 @@ type-checked, each format spec is checked against its value's type
 +  -  *  /  %  &  |  ^  ~  <<  >>
 == != <  <=  >  >=  and  or  not
 =  += -= *= /= %= &= |= ^= <<= >>=
-.  ,  ;  :  ::  ->  =>  ..  ..=  (  )  [  ]  {  }
+.  ,  ;  :  ::  ->  =>  ..  ..=  ?  (  )  [  ]  {  }
 ```
 
 `and`, `or` and `not` are logical operators on `Bool` (`and`/`or` short-circuit). `&`, `|`,
@@ -349,7 +349,7 @@ unary       = { "-" | "~" } postfix
             | ( "mv" | "ref" | "mut" ) place { method_call }
             | "adj" ( postfix | block )               (* call or reversible block *)
             | BRA unary ;                           (* measurement test *)
-postfix     = primary { "." IDENT | "." INT | "[" expr "]" | method_call | "(" args ")" } ;
+postfix     = primary { "." IDENT | "." INT | "[" expr "]" | method_call | "(" args ")" | "?" } ;
 method_call = "." IDENT "(" args ")" ;
 args        = [ expr { "," expr } [ "," ] ] ;
 

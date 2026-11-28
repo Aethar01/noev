@@ -1942,22 +1942,28 @@ impl Parser<'_> {
 
     fn method_calls(&mut self, mut receiver: ExprId) -> ExprId {
         let start = self.span_of(receiver);
-        while self.at(TokenKind::Dot)
-            && self.nth(1).kind == TokenKind::Ident
-            && self.nth(2).kind == TokenKind::LParen
-        {
-            self.bump();
-            let span = self.bump().span;
-            let method = self.intern(span);
-            let args = self.args();
-            receiver = self.push(
-                ExprKind::MethodCall {
-                    receiver,
-                    method,
-                    args,
-                },
-                start,
-            );
+        loop {
+            if self.at(TokenKind::Dot)
+                && self.nth(1).kind == TokenKind::Ident
+                && self.nth(2).kind == TokenKind::LParen
+            {
+                self.bump();
+                let span = self.bump().span;
+                let method = self.intern(span);
+                let args = self.args();
+                receiver = self.push(
+                    ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                    },
+                    start,
+                );
+            } else if self.eat(TokenKind::Question) {
+                receiver = self.push(ExprKind::Try(receiver), start);
+            } else {
+                break;
+            }
         }
         receiver
     }
@@ -2048,6 +2054,10 @@ impl Parser<'_> {
                 LParen => {
                     let args = self.args();
                     expr = self.push(ExprKind::Call { callee: expr, args }, start);
+                }
+                Question => {
+                    self.bump();
+                    expr = self.push(ExprKind::Try(expr), start);
                 }
                 _ => return expr,
             }

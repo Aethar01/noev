@@ -1,0 +1,49 @@
+// `?` error propagation on `Option<T>` and `Result<T, E>` (including linear payloads).
+
+fn parse_sum(a: String, b: String) -> Result<Int, String> {
+    let x = a.parse_int()?
+    let y = b.parse_int()?
+    Ok(x + y)
+}
+
+fn find_doubled(v: ref Vec<Int>, i: Int) -> Option<Int> {
+    let x = v.get(i)?
+    Some(x * 2)
+}
+
+fn measure_opt(opt: Option<Qubit>) -> Option<Bit> {
+    let q = mv opt?
+    Some(mv q.measure())
+}
+
+fn main() {
+    match parse_sum("10", "32") {
+        Ok(n) => print("sum={n}"),
+        Err(e) => print("err={e}"),
+    }
+    match parse_sum("10", "bad") {
+        Ok(n) => print("sum={n}"),
+        Err(_) => print("bad=err"),
+    }
+
+    let mut v: Vec<Int> = Vec::new()
+    v.push(7)
+    v.push(21)
+    match find_doubled(v, 1) {
+        Some(n) => print("doubled={n}"),
+        None => print("doubled=none"),
+    }
+    match find_doubled(v, 5) {
+        Some(n) => print("oob={n}"),
+        None => print("oob=none"),
+    }
+
+    match measure_opt(Some(|1>)) {
+        Some(b) => print("qsome={b}"),
+        None => print("qsome=none"),
+    }
+    match measure_opt(None) {
+        Some(b) => print("qnone={b}"),
+        None => print("qnone=none"),
+    }
+}

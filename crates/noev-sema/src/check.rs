@@ -3708,6 +3708,7 @@ impl<'a> Checker<'a> {
                     self.expr(call, Expect::None)
                 }
             }
+            ExprKind::Try(inner) => self.try_expr(inner, expr.span),
             ExprKind::BraTest {
                 qubits,
                 parts,
@@ -3922,6 +3923,82 @@ impl<'a> Checker<'a> {
             TyKind::Tuple(elems) => elems.get(index).copied(),
             _ => None,
         }
+    }
+
+    /// `expr?`: unwraps `Option<T>` or `Result<T, E>`, returning early with `None` or `Err(e)`.
+    fn try_expr(&mut self, inner: ExprId, span: Span) -> Ty {
+        let ty = self.expr(inner, Expect::None);
+        if self.runs > 0 {
+            self.error(span, "`?` cannot be used inside a `sample` run");
+        } else if self.in_with > 0 {
+            self.error(span, "`?` cannot be used inside a `with`/`do` block");
+        } else if self.in_adj > 0 {
+            self.error(span, "`?` cannot be used inside an `adj` block");
+        }
+        if self.t.types.is_wildcard(ty) {
+            return Ty::ERROR;
+        }
+        let option_id = self.ast.symbols.get("Option").and_then(|s| self.std_enums.get(&s).copied());
+        let result_id = self.ast.symbols.get("Result").and_then(|s| self.std_enums.get(&s).copied());
+        let enum_info = |t: Ty| -> Option<(Option<StructId>, Vec<Ty>)> {
+            let TyKind::Struct(s) = *self.t.types.kind(t) else {
+                return None;
+            };
+            let def = &self.t.types.structs[s.index()];
+            Some((def.template, def.args.clone()))
+        };
+        let Some((tmpl, args)) = enum_info(ty) else {
+            let message = format!(
+                "`?` can only be applied to `Option` or `Result`, but this is {}",
+                self.show(ty)
+            );
+            self.error(span, message);
+            return Ty::ERROR;
+        };
+        if tmpl.is_some() && tmpl == option_id && args.len() == 1 {
+            let ret_ok = enum_info(self.ret).is_some_and(|(rt, _)| rt == option_id);
+            if !ret_ok && !self.t.types.is_wildcard(self.ret) {
+                let message = format!(
+                    "`?` on `Option` requires the enclosing function to return `Option<_>`, but it returns {}",
+                    self.show(self.ret)
+                );
+                self.error(span, message);
+            }
+            return args[0];
+        }
+        if tmpl.is_some() && tmpl == result_id && args.len() == 2 {
+            match enum_info(self.ret) {
+                Some((rt, rargs)) if rt == result_id && rargs.len() == 2 => {
+                    if rargs[1] != args[1]
+                        && !self.t.types.is_wildcard(rargs[1])
+                        && !self.t.types.is_wildcard(args[1])
+                    {
+                        let message = format!(
+                            "`?` cannot convert error type {} to the function's error type {}",
+                            self.show(args[1]),
+                            self.show(rargs[1])
+                        );
+                        self.error(span, message);
+                    }
+                }
+                _ if !self.t.types.is_wildcard(self.ret) => {
+                    let message = format!(
+                        "`?` on `Result` requires the enclosing function to return `Result<_, {}>`, but it returns {}",
+                        self.show(args[1]),
+                        self.show(self.ret)
+                    );
+                    self.error(span, message);
+                }
+                _ => {}
+            }
+            return args[0];
+        }
+        let message = format!(
+            "`?` can only be applied to `Option` or `Result`, but this is {}",
+            self.show(ty)
+        );
+        self.error(span, message);
+        Ty::ERROR
     }
 
     fn name_expr(&mut self, id: ExprId, name: Symbol, span: Span) -> Ty {

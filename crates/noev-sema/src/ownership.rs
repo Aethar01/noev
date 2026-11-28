@@ -694,7 +694,7 @@ fn walk_expr(
         ExprKind::Unary { operand, .. } => children.push(operand),
         ExprKind::Binary { lhs, rhs, .. } => children.extend([lhs, rhs]),
         ExprKind::Own { place, .. } => children.push(place),
-        ExprKind::Adj(call) => children.push(call),
+        ExprKind::Adj(call) | ExprKind::Try(call) => children.push(call),
         ExprKind::BraTest { operand, parts, .. } => {
             children.extend(label_values(ast, parts));
             children.push(operand);
@@ -1006,7 +1006,9 @@ impl SelfFieldCollector<'_> {
                     }
                 }
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Adj(operand) => self.expr(operand, false),
+            ExprKind::Unary { operand, .. }
+            | ExprKind::Adj(operand)
+            | ExprKind::Try(operand) => self.expr(operand, false),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs, false);
                 self.expr(rhs, false);
@@ -1458,7 +1460,9 @@ impl BorrowInfer<'_> {
                 self.block(body);
                 Vec::new()
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Adj(operand) => self.expr(operand),
+            ExprKind::Unary { operand, .. }
+            | ExprKind::Adj(operand)
+            | ExprKind::Try(operand) => self.expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
@@ -1726,7 +1730,8 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                 | ExprKind::TupleIndex { base, .. }
                 | ExprKind::Unary { operand: base, .. }
                 | ExprKind::Own { place: base, .. }
-                | ExprKind::Adj(base) => exprs.push(base),
+                | ExprKind::Adj(base)
+                | ExprKind::Try(base) => exprs.push(base),
                 ExprKind::Index { base, index } => {
                     exprs.push(base);
                     exprs.push(index);
@@ -1931,7 +1936,8 @@ impl LivenessPass<'_> {
             | ExprKind::TupleIndex { base, .. }
             | ExprKind::Unary { operand: base, .. }
             | ExprKind::Own { place: base, .. }
-            | ExprKind::Adj(base) => self.expr(base, live),
+            | ExprKind::Adj(base)
+            | ExprKind::Try(base) => self.expr(base, live),
             ExprKind::Index { base, index } => {
                 self.expr(index, live);
                 self.expr(base, live);
@@ -3039,6 +3045,13 @@ impl Owner<'_> {
                     self.check_adj(call);
                     self.expr(call, use_)
                 }
+            }
+            ExprKind::Try(inner) => {
+                let carried = self.expr(inner, Use::Value);
+                let moved_mark = self.moved.len();
+                self.check_consumed(0, expr.span);
+                self.moved.truncate(moved_mark);
+                carried
             }
             ExprKind::BraTest { operand, parts, .. } => {
                 self.not_reversible(expr.span, "measuring");
