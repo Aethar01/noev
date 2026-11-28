@@ -3664,6 +3664,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Ctrl { controls, body } => {
                 for &control in ast.list(controls) {
+                    let control = control.expr;
                     let ty = self.expr(control, Expect::None);
                     let ty = self.t.types.deref(ty);
                     if !self.t.types.is_wildcard(ty) && !self.t.types.is_pure_quantum(ty) {

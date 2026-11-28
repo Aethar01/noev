@@ -224,6 +224,7 @@ pools! {
     where_preds: WherePred,
     assoc_types: AssocType,
     borrow_places: BorrowPlace,
+    ctrl_controls: CtrlControl,
 }
 
 /// The variants of `Option` and `Result`, named without their enum: alone, each is a path
@@ -1015,10 +1016,10 @@ pub enum ExprKind {
         /// The body.
         body: BlockId,
     },
-    /// `ctrl a, b { … }`.
+    /// `ctrl a, !b { … }`.
     Ctrl {
-        /// The control places.
-        controls: List<ExprId>,
+        /// The control places, each positive (`a`) or negated (`!a`).
+        controls: List<CtrlControl>,
         /// The controlled body.
         body: BlockId,
     },
@@ -1031,6 +1032,15 @@ pub enum ExprKind {
     },
     /// `unsafe { … }`.
     Unsafe(BlockId),
+}
+
+/// One control place in a `ctrl` block: `a` (control on \|1⟩) or `!a` (control on \|0⟩).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtrlControl {
+    /// The control place expression.
+    pub expr: ExprId,
+    /// `true` for a negative control (`!a`, controlling on \|0⟩).
+    pub negated: bool,
 }
 
 /// Unary operators.

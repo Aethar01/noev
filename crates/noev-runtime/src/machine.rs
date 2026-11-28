@@ -838,14 +838,36 @@ impl Machine<'_> {
                 let qubit = self.qubit(place)?;
                 self.release_qubit(qubit)
             }
-            Stmt::CtrlPush(places) => {
+            Stmt::CtrlPush { controls, negated } => {
                 let mut qubits = Vec::new();
-                for place in places {
+                for place in controls {
                     self.load(place)?.qubits(&mut qubits);
                 }
                 let handles: Vec<NoevQubit> = qubits.into_iter().map(NoevQubit).collect();
-                unsafe { cabi::noev_rt_ctrl_push(&mut self.rt, handles.as_ptr(), handles.len()) };
-                Ok(())
+                if negated.is_empty() {
+                    unsafe { cabi::noev_rt_ctrl_push(&mut self.rt, handles.as_ptr(), handles.len()) };
+                    Ok(())
+                } else {
+                    let mut neg_qubits = Vec::new();
+                    for place in negated {
+                        self.load(place)?.qubits(&mut neg_qubits);
+                    }
+                    let neg_handles: Vec<NoevQubit> =
+                        neg_qubits.into_iter().map(NoevQubit).collect();
+                    if unsafe {
+                        cabi::noev_rt_ctrl_push_neg(
+                            &mut self.rt,
+                            handles.as_ptr(),
+                            handles.len(),
+                            neg_handles.as_ptr(),
+                            neg_handles.len(),
+                        )
+                    } {
+                        Ok(())
+                    } else {
+                        Err(self.rt.take_error())
+                    }
+                }
             }
             Stmt::CtrlPop => {
                 unsafe { cabi::noev_rt_ctrl_pop(&mut self.rt) };

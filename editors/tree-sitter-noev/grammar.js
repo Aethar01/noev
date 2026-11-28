@@ -706,7 +706,12 @@ module.exports = grammar({
 
     // Contextual keywords are preferred to the same word as a name when both parse.
     ctrl_expression: ($) =>
-      prec.dynamic(1, seq('ctrl', $._place, repeat(seq(',', $._place)), field('body', $.block))),
+      prec.dynamic(
+        1,
+        seq('ctrl', $.ctrl_control, repeat(seq(',', $.ctrl_control)), field('body', $.block)),
+      ),
+
+    ctrl_control: ($) => seq(optional('!'), $._place),
 
     // A variable, field or element: what `ctrl` takes.
     _place: ($) => choice($.identifier, $.self, $.place_field, $.place_index),

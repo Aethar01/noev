@@ -2809,6 +2809,33 @@
     }
   },
   {
+    "type": "ctrl_control",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "place_field",
+          "named": true
+        },
+        {
+          "type": "place_index",
+          "named": true
+        },
+        {
+          "type": "self",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "ctrl_expression",
     "named": true,
     "fields": {
@@ -2828,19 +2855,7 @@
       "required": true,
       "types": [
         {
-          "type": "identifier",
-          "named": true
-        },
-        {
-          "type": "place_field",
-          "named": true
-        },
-        {
-          "type": "place_index",
-          "named": true
-        },
-        {
-          "type": "self",
+          "type": "ctrl_control",
           "named": true
         }
       ]
@@ -9833,6 +9848,10 @@
         }
       ]
     }
+  },
+  {
+    "type": "!",
+    "named": false
   },
   {
     "type": "!=",

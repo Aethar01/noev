@@ -1,0 +1,12 @@
+01
+10
+00 -> 0
+01 -> 1
+10 -> 0
+11 -> 0
+reg00=1
+reg01=0
+nested=1
+adj=true
+with=01
+circuit=16

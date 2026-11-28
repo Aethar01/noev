@@ -722,7 +722,7 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                 ExprKind::Ctrl { controls, body } => {
                     ast.list(controls)
                         .iter()
-                        .for_each(|&c| out.push(Node::Expr(c)));
+                        .for_each(|&c| out.push(Node::Expr(c.expr)));
                     out.push(Node::Block(body));
                 }
                 ExprKind::With { with, body } => out.extend([Node::Block(with), Node::Block(body)]),
@@ -1373,7 +1373,7 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
-                    self.expr(c, before);
+                    self.expr(c.expr, before);
                 }
                 self.block(body);
                 false

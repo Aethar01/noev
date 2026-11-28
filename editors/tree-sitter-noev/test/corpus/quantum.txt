@@ -97,12 +97,14 @@ fn f() {
               (identifier)
               (arguments)))))
       (ctrl_expression
-        (place_index
-          (identifier)
-          (integer))
-        (place_index
-          (identifier)
-          (integer))
+        (ctrl_control
+          (place_index
+            (identifier)
+            (integer)))
+        (ctrl_control
+          (place_index
+            (identifier)
+            (integer)))
         (block
           (method_call_expression
             (identifier)
@@ -249,3 +251,33 @@ fn main() {
             (arguments
               (integer)))
           (ket))))))
+
+================================================================================
+Negative quantum controls
+================================================================================
+
+fn f() {
+    ctrl !a, b, !r[0] { t.x() }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (ctrl_expression
+        (ctrl_control
+          (identifier))
+        (ctrl_control
+          (identifier))
+        (ctrl_control
+          (place_index
+            (identifier)
+            (integer)))
+        (block
+          (method_call_expression
+            (identifier)
+            (method_identifier)
+            (arguments)))))))

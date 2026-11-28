@@ -1402,18 +1402,30 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 }
                 Ok(())
             }
-            Stmt::CtrlPush(places) => {
-                let (buf, n) = self.collect_qubit_handles(places)?;
+            Stmt::CtrlPush { controls, negated } => {
+                let (buf, n) = self.collect_qubit_handles(controls)?;
                 if qir_abi {
-                    self.declare(
-                        "__quantum__rt__ctrl_push",
-                        "declare void @__quantum__rt__ctrl_push(ptr, i64)",
-                    );
-                    let _ = writeln!(
-                        self.body,
-                        "  call void @__quantum__rt__ctrl_push(ptr {buf}, i64 {n})"
-                    );
-                } else {
+                    if negated.is_empty() {
+                        self.declare(
+                            "__quantum__rt__ctrl_push",
+                            "declare void @__quantum__rt__ctrl_push(ptr, i64)",
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  call void @__quantum__rt__ctrl_push(ptr {buf}, i64 {n})"
+                        );
+                    } else {
+                        let (neg_buf, neg_n) = self.collect_qubit_handles(negated)?;
+                        self.declare(
+                            "__quantum__rt__ctrl_push_neg",
+                            "declare void @__quantum__rt__ctrl_push_neg(ptr, i64, ptr, i64)",
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  call void @__quantum__rt__ctrl_push_neg(ptr {buf}, i64 {n}, ptr {neg_buf}, i64 {neg_n})"
+                        );
+                    }
+                } else if negated.is_empty() {
                     self.declare(
                         "noev_rt_ctrl_push",
                         "declare void @noev_rt_ctrl_push(ptr, ptr, i64)",
@@ -1422,6 +1434,18 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                         self.body,
                         "  call void @noev_rt_ctrl_push(ptr %rt, ptr {buf}, i64 {n})"
                     );
+                } else {
+                    let (neg_buf, neg_n) = self.collect_qubit_handles(negated)?;
+                    self.declare(
+                        "noev_rt_ctrl_push_neg",
+                        "declare i8 @noev_rt_ctrl_push_neg(ptr, ptr, i64, ptr, i64)",
+                    );
+                    let ok = self.fresh();
+                    let _ = writeln!(
+                        self.body,
+                        "  {ok} = call i8 @noev_rt_ctrl_push_neg(ptr %rt, ptr {buf}, i64 {n}, ptr {neg_buf}, i64 {neg_n})"
+                    );
+                    self.check_ok(&ok);
                 }
                 Ok(())
             }

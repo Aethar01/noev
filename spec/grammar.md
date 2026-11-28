@@ -50,7 +50,7 @@ ordinary identifiers, so `let adj = build_graph(edges)` is valid.
 | `circuit` | it is directly followed by `fn` (see [execution.md](execution.md) §4) |
 | `test`  | it starts an item and is directly followed by `fn` or `(fail…)` before `fn` ([testing.md](testing.md)) |
 | `adj`   | it is followed by a call (`adj s(q)`, `adj q.s()`)          |
-| `ctrl`  | it starts a statement and is followed by a place and, eventually, `{` |
+| `ctrl`  | it starts a statement and is followed by a place (optionally preceded by `!`) and, eventually, `{` |
 | `with`  | it starts a statement and is directly followed by `{`       |
 | `do`    | it directly follows the closing `}` of a `with` block       |
 | `within` | it directly follows an expectation value (see below)       |
@@ -138,8 +138,8 @@ type-checked, each format spec is checked against its value's type
 ```
 
 `and`, `or` and `not` are logical operators on `Bool` (`and`/`or` short-circuit). `&`, `|`,
-`^` and `~` are bitwise operators on `Int` and `Bit`. `!` is not an operator; it is reserved
-(see Open questions).
+`^` and `~` are bitwise operators on `Int` and `Bit`. `!` negates a quantum control in
+`ctrl !a { … }`.
 
 ### Line breaks
 
@@ -299,7 +299,8 @@ sample_expr = "sample" expr_no_struct block ;
 match_expr  = "match" expr_no_struct "{" { arm ( "," | sep ) } "}" ;
 arm         = pattern "=>" expr ;
 
-ctrl_stmt   = "ctrl" place { "," place } block ;
+ctrl_stmt   = "ctrl" ctrl_item { "," ctrl_item } block ;
+ctrl_item   = [ "!" ] place ;
 with_stmt   = "with" block "do" block ;
 unsafe_block = "unsafe" block ;
 ```
@@ -309,8 +310,10 @@ unsafe_block = "unsafe" block ;
 
 - `if` takes a classical condition (`Bool` or `Bit`) and branches at runtime.
 - `ctrl` takes qubits (or pure quantum values, whose qubits all act as controls) and applies
-  its body under quantum control. Using a qubit as an `if`
-  condition, or a classical value as a `ctrl` control, is a type error.
+  its body under quantum control. Prefixing a control with `!` (`ctrl !a { … }`) negates it,
+  controlling on \|0⟩ instead of \|1⟩ (and for a register or pure quantum value, on every qubit
+  in it being \|0⟩). Positive and negative controls can be mixed (`ctrl !a, b { c.x() }`).
+  Using a qubit as an `if` condition, or a classical value as a `ctrl` control, is a type error.
 - `for i in a..b` iterates over the half-open integer range.
 - `assert cond` checks a `Bool` condition at runtime and stops the program if it is false.
   The compiler also uses it as a known fact (see [ownership.md](ownership.md) §10).
@@ -554,8 +557,6 @@ fn main() {
 
 ## 4. Open questions
 
-- **Negative controls.** `ctrl !a { … }` or `ctrl not a { … }` (control on \|0⟩). `!` is
-  reserved for this or similar.
 - **`adj` on blocks.** `adj { … }` could invert a whole block; currently `adj` applies to
   single calls.
 - **Closures.** If added, the `|x| …` form can coexist with kets, because a ket contains

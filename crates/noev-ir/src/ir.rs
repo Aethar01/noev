@@ -363,8 +363,14 @@ pub enum Stmt {
     Reset(Place),
     /// Release a qubit, which must be in \|0⟩.
     Release(Place),
-    /// Add every qubit in these places as controls of the following gates and calls.
-    CtrlPush(Vec<Place>),
+    /// Add every qubit in `controls` as controls of the following gates and calls; qubits in
+    /// `negated` (a subset of `controls`, written `!q`) are flipped with `X` on entry and exit.
+    CtrlPush {
+        /// All control places (positive and negated).
+        controls: Vec<Place>,
+        /// Negated control places (`!place`), controlling on \|0⟩.
+        negated: Vec<Place>,
+    },
     /// Remove the controls added by the matching [`Stmt::CtrlPush`].
     CtrlPop,
     /// Begin a `with` block: record gates and allocated qubits so [`Stmt::WithEnd`] can
@@ -714,8 +720,17 @@ impl Program {
             }
             Stmt::Reset(place) => format!("reset {}", place_text(place)),
             Stmt::Release(place) => format!("release {}", place_text(place)),
-            Stmt::CtrlPush(places) => {
-                let places: Vec<String> = places.iter().map(place_text).collect();
+            Stmt::CtrlPush { controls, negated } => {
+                let places: Vec<String> = controls
+                    .iter()
+                    .map(|p| {
+                        if negated.contains(p) {
+                            format!("!{}", place_text(p))
+                        } else {
+                            place_text(p)
+                        }
+                    })
+                    .collect();
                 format!("ctrl push {}", places.join(", "))
             }
             Stmt::CtrlPop => "ctrl pop".into(),

@@ -27,7 +27,7 @@ Usable as ordinary variable names everywhere outside their grammatical position:
 | `circuit` | Circuit-compilation contract | `circuit fn bell() -> (Bit, Bit)` |
 | `test` | Test item declaration | `test fn t()`, `test(fail = "msg") fn f()` |
 | `adj` | Invert a reversible call | `adj q.s()`, `adj prepare(r)` |
-| `ctrl` | Quantum-controlled block | `ctrl a, b { c.x() }` |
+| `ctrl` | Quantum-controlled block (`!a` for `\|0>` control) | `ctrl !a, b { c.x() }` |
 | `with` / `do` | Compute, use read-only, uncompute | `with { let anc = \|0>; … } do { … }` |
 | `within` | Expectation/amplitude standard error | `<ψ\| H \|ψ> within 0.005` |
 | `const` | Generic size parameter | `fn qft<const N: Int>(r: mut [Qubit; N])` |

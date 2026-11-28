@@ -5175,7 +5175,7 @@
           },
           {
             "type": "SYMBOL",
-            "name": "_place"
+            "name": "ctrl_control"
           },
           {
             "type": "REPEAT",
@@ -5188,7 +5188,7 @@
                 },
                 {
                   "type": "SYMBOL",
-                  "name": "_place"
+                  "name": "ctrl_control"
                 }
               ]
             }
@@ -5203,6 +5203,27 @@
           }
         ]
       }
+    },
+    "ctrl_control": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "!"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_place"
+        }
+      ]
     },
     "_place": {
       "type": "CHOICE",

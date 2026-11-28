@@ -785,7 +785,7 @@ impl TargetWalker<'_> {
             }
             ExprKind::Ctrl { controls, body } => {
                 for &c in self.ast.list(controls) {
-                    self.expr(c);
+                    self.expr(c.expr);
                 }
                 self.block(body);
             }

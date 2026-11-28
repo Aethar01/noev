@@ -2113,12 +2113,19 @@ impl Builder<'_> {
                 start, end, body, ..
             } => self.for_loop(id, start, end, body),
             ExprKind::Ctrl { controls, body } => {
-                let places = ast
-                    .list(controls)
-                    .iter()
-                    .map(|&c| self.place_deref(c))
-                    .collect();
-                self.push(Stmt::CtrlPush(places));
+                let mut places = Vec::new();
+                let mut negated = Vec::new();
+                for &c in ast.list(controls) {
+                    let place = self.place_deref(c.expr);
+                    if c.negated {
+                        negated.push(place.clone());
+                    }
+                    places.push(place);
+                }
+                self.push(Stmt::CtrlPush {
+                    controls: places,
+                    negated,
+                });
                 self.block_into(body, None);
                 self.push(Stmt::CtrlPop);
             }

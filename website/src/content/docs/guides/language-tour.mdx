@@ -28,6 +28,8 @@ Quantum control wraps any reversible block in `ctrl`:
 let a = |+>
 let b = |0>
 ctrl a { b.x() }          // CNOT
+ctrl !a { b.x() }         // zero-controlled X (fires when a is |0>)
+ctrl !a, b { c.x() }      // mixed negative and positive controls
 ctrl a, b { c.x() }       // Toffoli (CCX)
 ```
 

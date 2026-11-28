@@ -7,6 +7,10 @@ before 1.0.
 
 ## [Unreleased]
 
+### Language
+
+- Added negative quantum controls (`ctrl !a { … }` and mixed `ctrl !a, b { … }`, controlling on `|0>` instead of `|1>`), supported across the interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and Tree-sitter.
+
 ## [0.5.1] - 2026-11-27
 
 ### Simulator & Backends

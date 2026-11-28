@@ -99,8 +99,9 @@ pub fn validate(program: &Program) -> Vec<String> {
                         check_place(dest, &mut report);
                         check_place(qubit, &mut report);
                     }
-                    Stmt::CtrlPush(places) => {
-                        places.iter().for_each(|p| check_place(p, &mut report))
+                    Stmt::CtrlPush { controls, negated } => {
+                        controls.iter().for_each(|p| check_place(p, &mut report));
+                        negated.iter().for_each(|p| check_place(p, &mut report));
                     }
                     Stmt::CtrlPop | Stmt::WithStart | Stmt::WithDo | Stmt::WithEnd => {}
                     Stmt::Sample {
@@ -257,7 +258,7 @@ pub fn validate(program: &Program) -> Vec<String> {
             .blocks
             .iter()
             .flat_map(|b| &b.stmts)
-            .filter(|s| matches!(s, Stmt::CtrlPush(_)))
+            .filter(|s| matches!(s, Stmt::CtrlPush { .. }))
             .count();
         let pops: usize = function
             .blocks

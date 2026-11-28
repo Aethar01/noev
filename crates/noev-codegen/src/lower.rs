@@ -1351,16 +1351,37 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 self.check_ok(ok);
                 Ok(())
             }
-            Stmt::CtrlPush(places) => {
-                let (buf, n) = self.collect_qubit_handles(places)?;
+            Stmt::CtrlPush { controls, negated } => {
+                let (buf, n) = self.collect_qubit_handles(controls)?;
                 let n_val = self.builder.ins().iconst(self.ptr_ty, n as i64);
-                let id = self.rt_imports.get(
-                    self.module,
-                    "noev_rt_ctrl_push",
-                    &[self.ptr_ty, self.ptr_ty, self.ptr_ty],
-                    None,
-                )?;
-                self.call_clif(id, &[self.rt_val, buf, n_val]);
+                if negated.is_empty() {
+                    let id = self.rt_imports.get(
+                        self.module,
+                        "noev_rt_ctrl_push",
+                        &[self.ptr_ty, self.ptr_ty, self.ptr_ty],
+                        None,
+                    )?;
+                    self.call_clif(id, &[self.rt_val, buf, n_val]);
+                } else {
+                    let (neg_buf, neg_n) = self.collect_qubit_handles(negated)?;
+                    let neg_n_val = self.builder.ins().iconst(self.ptr_ty, neg_n as i64);
+                    let id = self.rt_imports.get(
+                        self.module,
+                        "noev_rt_ctrl_push_neg",
+                        &[
+                            self.ptr_ty,
+                            self.ptr_ty,
+                            self.ptr_ty,
+                            self.ptr_ty,
+                            self.ptr_ty,
+                        ],
+                        Some(types::I8),
+                    )?;
+                    let call =
+                        self.call_clif(id, &[self.rt_val, buf, n_val, neg_buf, neg_n_val]);
+                    let ok = self.builder.inst_results(call)[0];
+                    self.check_ok(ok);
+                }
                 Ok(())
             }
             Stmt::CtrlPop => {

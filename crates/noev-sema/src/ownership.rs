@@ -742,7 +742,7 @@ fn walk_expr(
             blocks.push(body);
         }
         ExprKind::Ctrl { controls, body } => {
-            children.extend(ast.list(controls));
+            children.extend(ast.list(controls).iter().map(|c| c.expr));
             blocks.push(body);
         }
         _ => {}
@@ -1077,7 +1077,7 @@ impl SelfFieldCollector<'_> {
             }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
-                    self.expr(c, false);
+                    self.expr(c.expr, false);
                 }
                 self.block(body);
             }
@@ -1439,7 +1439,7 @@ impl BorrowInfer<'_> {
             }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
-                    self.expr(c);
+                    self.expr(c.expr);
                 }
                 self.block(body);
                 Vec::new()
@@ -1688,7 +1688,7 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                     blocks.push(body);
                 }
                 ExprKind::Ctrl { controls, body } => {
-                    exprs.extend(ast.list(controls));
+                    exprs.extend(ast.list(controls).iter().map(|c| c.expr));
                     blocks.push(body);
                 }
                 ExprKind::With { with, body } => {
@@ -2078,7 +2078,7 @@ impl LivenessPass<'_> {
             ExprKind::Ctrl { controls, body } => {
                 self.block(body, live);
                 for &c in ast.list(controls).iter().rev() {
-                    self.expr(c, live);
+                    self.expr(c.expr, live);
                 }
             }
             ExprKind::Sample { shots, .. } => self.expr(shots, live),
@@ -3521,10 +3521,11 @@ impl Owner<'_> {
         merged
     }
 
-    fn ctrl(&mut self, controls: List<ExprId>, body: BlockId) {
+    fn ctrl(&mut self, controls: List<noev_syntax::ast::CtrlControl>, body: BlockId) {
         let mut placed: Vec<(Place, Span)> = Vec::new();
         let mut held = Vec::new();
-        for &control in self.ast.list(controls) {
+        for &ctrl_item in self.ast.list(controls) {
+            let control = ctrl_item.expr;
             self.place_subexprs(control);
             let span = self.ast.expr(control).span;
             let Some(place) = self.place_of(control) else {

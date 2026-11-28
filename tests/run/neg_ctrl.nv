@@ -1,0 +1,103 @@
+// Negative quantum controls (`ctrl !a { … }`, `ctrl !a, b { … }`):
+// control on |0> instead of |1>, including registers, nesting, `adj`, `with`/`do`, and circuits.
+
+rev fn flip_if_zero(a: ref Qubit, b: mut Qubit) {
+    ctrl !a {
+        b.x()
+    }
+}
+
+rev fn phase_on_01(a: ref Qubit, b: ref Qubit, target: mut Qubit) {
+    ctrl !a, b {
+        target.t()
+    }
+}
+
+circuit fn neg_circuit() -> (Bit, Bit) {
+    let a = |0>
+    let b = |0>
+    ctrl !a {
+        b.x()
+    }
+    (mv a.measure(), mv b.measure())
+}
+
+fn main() {
+    // Single negative control: fires on |0>, skips on |1>.
+    let a0 = |0>
+    let b0 = |0>
+    ctrl !a0 { b0.x() }
+    print("{mv a0.measure()}{mv b0.measure()}")
+
+    let a1 = |1>
+    let b1 = |0>
+    ctrl !a1 { b1.x() }
+    print("{mv a1.measure()}{mv b1.measure()}")
+
+    // Mixed positive and negative controls: fires iff a == 0 and b == 1.
+    for ia in 0..2 {
+        for ib in 0..2 {
+            let qa = |0>
+            let qb = |0>
+            let t = |0>
+            if ia == 1 { qa.x() }
+            if ib == 1 { qb.x() }
+            ctrl !qa, qb { t.x() }
+            let bit = mv t.measure()
+            mv qa.discard()
+            mv qb.discard()
+            print("{ia}{ib} -> {bit}")
+        }
+    }
+
+    // Register negative control: fires iff all qubits in r are |0>.
+    let r = |00>
+    let t = |0>
+    ctrl !r { t.x() }
+    print("reg00={mv t.measure()}")
+    let _ = mv r.measure()
+
+    let r2 = |01>
+    let t2 = |0>
+    ctrl !r2 { t2.x() }
+    print("reg01={mv t2.measure()}")
+    let _ = mv r2.measure()
+
+    // Nested outer positive control + inner negative control.
+    let outer = |1>
+    let inner = |0>
+    let target = |0>
+    ctrl outer {
+        ctrl !inner {
+            target.x()
+        }
+    }
+    print("nested={mv target.measure()}")
+    mv outer.discard()
+    mv inner.discard()
+
+    // Adjoint of a function using negative controls.
+    let c0 = |0>
+    let c1 = |1>
+    let p = |+>
+    phase_on_01(c0, c1, p)
+    adj phase_on_01(c0, c1, p)
+    print("adj={<+| mv p}")
+    mv c0.discard()
+    mv c1.discard()
+
+    // Inside `with`/`do`: ancilla prepared with negative control uncomputes cleanly.
+    let x = |0>
+    let y = |0>
+    with {
+        let anc = |0>
+        flip_if_zero(x, anc)
+    } do {
+        ctrl anc { y.x() }
+    }
+    print("with={mv x.measure()}{mv y.measure()}")
+
+    // Circuit compilation + sampling.
+    let d = sample 16 { neg_circuit() }
+    print("circuit={d.count((0, 1))}")
+}

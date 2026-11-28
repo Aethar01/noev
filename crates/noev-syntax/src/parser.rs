@@ -188,6 +188,12 @@ impl<'a> Parser<'a> {
         matches!(self.nth(n).kind, TokenKind::Ident | TokenKind::SelfValue)
     }
 
+    /// Whether the token `n` ahead can start a `ctrl` control (`a` or `!a`).
+    fn nth_starts_ctrl_item(&self, n: usize) -> bool {
+        self.nth_starts_place(n)
+            || (self.nth(n).kind == TokenKind::Bang && self.nth_starts_place(n + 1))
+    }
+
     fn at_statement_end(&self) -> bool {
         use TokenKind::*;
         matches!(self.kind(), Newline | Semi | RBrace | Eof)
@@ -2066,7 +2072,7 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Str(self.string_parts(start))
             }
-            Ident if self.nth_is_word(0, "ctrl") && self.nth_starts_place(1) => {
+            Ident if self.nth_is_word(0, "ctrl") && self.nth_starts_ctrl_item(1) => {
                 return self.ctrl();
             }
             Ident if self.nth_is_word(0, "with") && self.nth(1).kind == LBrace => {
@@ -2351,10 +2357,11 @@ impl Parser<'_> {
     fn ctrl(&mut self) -> ExprId {
         let start = self.span();
         self.bump();
-        let mark = self.ast.mark::<ExprId>();
+        let mark = self.ast.mark::<CtrlControl>();
         loop {
-            let control = self.place();
-            self.ast.push_to(control);
+            let negated = self.eat(TokenKind::Bang);
+            let expr = self.place();
+            self.ast.push_to(CtrlControl { expr, negated });
             if !self.eat(TokenKind::Comma) {
                 break;
             }

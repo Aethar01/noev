@@ -160,7 +160,20 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
         } => {
             format!("(for {} {} {})", ast.name(var), e(start), e(end))
         }
-        ExprKind::Ctrl { controls, .. } => format!("(ctrl {})", list(controls)),
+        ExprKind::Ctrl { controls, .. } => {
+            let cs: Vec<String> = ast
+                .list(controls)
+                .iter()
+                .map(|c| {
+                    if c.negated {
+                        format!("!{}", e(c.expr))
+                    } else {
+                        e(c.expr)
+                    }
+                })
+                .collect();
+            format!("(ctrl {})", cs.join(" "))
+        }
         ExprKind::With { .. } => "(with)".into(),
         ExprKind::Unsafe(_) => "(unsafe)".into(),
     }
@@ -850,4 +863,10 @@ fn borrow_annotations() {
         .map(|&s| ast.name(s))
         .collect();
     assert_eq!(fields, ["state"]);
+}
+
+#[test]
+fn negative_ctrl_controls() {
+    assert_eq!(expr("ctrl !a { b.x() }"), "(ctrl !a)");
+    assert_eq!(expr("ctrl !a, b, !r[0] { c.x() }"), "(ctrl !a b !(index r 0))");
 }
