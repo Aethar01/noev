@@ -1486,6 +1486,19 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 self.check_ok(&ok);
                 Ok(())
             }
+            Stmt::AdjStart => {
+                self.declare("noev_rt_adj_start", "declare void @noev_rt_adj_start(ptr)");
+                self.body
+                    .push_str("  call void @noev_rt_adj_start(ptr %rt)\n");
+                Ok(())
+            }
+            Stmt::AdjEnd => {
+                self.declare("noev_rt_adj_end", "declare i8 @noev_rt_adj_end(ptr)");
+                let ok = self.fresh();
+                let _ = writeln!(self.body, "  {ok} = call i8 @noev_rt_adj_end(ptr %rt)");
+                self.check_ok(&ok);
+                Ok(())
+            }
             Stmt::Print { stderr, args } => self.emit_print(*stderr, args),
             Stmt::Qasm { parts, qubits } => self.emit_qasm(parts, qubits),
             Stmt::StdCall { op, args, dest } => self.emit_std_call(*op, args, dest.as_ref()),

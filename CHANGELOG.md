@@ -9,6 +9,7 @@ before 1.0.
 
 ### Language
 
+- Added block-level adjoint (`adj { … }`), inverting an entire reversible block (including loops, `ctrl`, `with`/`do`, and nested `adj`) across the interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and Tree-sitter.
 - Added negative quantum controls (`ctrl !a { … }` and mixed `ctrl !a, b { … }`, controlling on `|0>` instead of `|1>`), supported across the interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and Tree-sitter.
 
 ## [0.5.1] - 2026-11-27

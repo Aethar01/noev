@@ -371,8 +371,9 @@ recompute it and replay the quantum operations in reverse.
 adj q.measure()         // error[N014]: only reversible functions can be inverted
 ```
 
-`adj f(args)` runs `f` backwards: its operations in reverse order, each inverted. Loops run
-in reverse.
+`adj f(args)` runs `f` backwards: its operations in reverse order, each inverted. `adj { … }`
+inverts an entire reversible block the same way: its body is a reversible context (N013), and
+its operations execute in reverse order, each inverted. Loops run in reverse.
 
 ## 8. Quantum control
 

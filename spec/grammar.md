@@ -49,7 +49,7 @@ ordinary identifiers, so `let adj = build_graph(edges)` is valid.
 | `rev`   | it is directly followed by `fn` or `circuit`                |
 | `circuit` | it is directly followed by `fn` (see [execution.md](execution.md) §4) |
 | `test`  | it starts an item and is directly followed by `fn` or `(fail…)` before `fn` ([testing.md](testing.md)) |
-| `adj`   | it is followed by a call (`adj s(q)`, `adj q.s()`)          |
+| `adj`   | it is followed by a call (`adj s(q)`, `adj q.s()`) or directly followed by `{` (`adj { … }`) |
 | `ctrl`  | it starts a statement and is followed by a place (optionally preceded by `!`) and, eventually, `{` |
 | `with`  | it starts a statement and is directly followed by `{`       |
 | `do`    | it directly follows the closing `}` of a `with` block       |
@@ -344,7 +344,7 @@ not_expr    = "not" not_expr | binary ;
 binary      = unary { BINOP unary } ;              (* precedence below *)
 unary       = { "-" | "~" } postfix
             | ( "mv" | "ref" | "mut" ) place { method_call }
-            | "adj" postfix                         (* must end in a single call *)
+            | "adj" ( postfix | block )               (* call or reversible block *)
             | BRA unary ;                           (* measurement test *)
 postfix     = primary { "." IDENT | "." INT | "[" expr "]" | method_call | "(" args ")" } ;
 method_call = "." IDENT "(" args ")" ;
@@ -557,7 +557,5 @@ fn main() {
 
 ## 4. Open questions
 
-- **`adj` on blocks.** `adj { … }` could invert a whole block; currently `adj` applies to
-  single calls.
 - **Closures.** If added, the `|x| …` form can coexist with kets, because a ket contains
   only `0 1 + -`, `(+i)`/`(-i)` or `{…}` and ends in `>`.

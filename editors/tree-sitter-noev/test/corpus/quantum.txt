@@ -281,3 +281,36 @@ fn f() {
             (identifier)
             (method_identifier)
             (arguments)))))))
+
+================================================================================
+Block-level adjoint
+================================================================================
+
+fn f() {
+    adj {
+        a.h()
+        ctrl a { b.x() }
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (adj_expression
+        (block
+          (method_call_expression
+            (identifier)
+            (method_identifier)
+            (arguments))
+          (ctrl_expression
+            (ctrl_control
+              (identifier))
+            (block
+              (method_call_expression
+                (identifier)
+                (method_identifier)
+                (arguments)))))))))

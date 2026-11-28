@@ -1,0 +1,24 @@
+// Irreversible operations inside `adj { … }` are N013.
+fn bad_measure() {
+    let q = |0>
+    adj {
+        let _ = mv q.measure()  //~ N013 N013
+    }
+}
+
+fn bad_reset() {
+    let q = |0>
+    adj {
+        q.reset()               //~ N013
+    }
+    mv q.discard()
+}
+
+fn bad_print() {
+    let q = |0>
+    adj {
+        print("hi")             //~ N013
+        q.x()
+    }
+    mv q.discard()
+}

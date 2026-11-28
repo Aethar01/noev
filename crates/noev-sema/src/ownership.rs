@@ -2981,8 +2981,15 @@ impl Owner<'_> {
             }
             ExprKind::Own { kind, place } => self.own(id, kind, place, use_),
             ExprKind::Adj(call) => {
-                self.check_adj(call);
-                self.expr(call, use_)
+                if let ExprKind::Block(body) = ast.expr(call).kind {
+                    self.reversible.push(self.order);
+                    self.block(body, Use::Discard);
+                    self.reversible.pop();
+                    Vec::new()
+                } else {
+                    self.check_adj(call);
+                    self.expr(call, use_)
+                }
             }
             ExprKind::BraTest { operand, parts, .. } => {
                 self.not_reversible(expr.span, "measuring");

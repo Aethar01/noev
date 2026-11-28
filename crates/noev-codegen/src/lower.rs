@@ -1406,6 +1406,18 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 self.check_ok(ok);
                 Ok(())
             }
+            Stmt::AdjStart => {
+                let id = self.rt_imports.rt_void(self.module, "noev_rt_adj_start")?;
+                self.call_clif(id, &[self.rt_val]);
+                Ok(())
+            }
+            Stmt::AdjEnd => {
+                let id = self.rt_imports.rt_bool(self.module, "noev_rt_adj_end")?;
+                let call = self.call_clif(id, &[self.rt_val]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+                Ok(())
+            }
             Stmt::Print { stderr, args } => self.lower_print(*stderr, args),
             Stmt::Qasm { parts, qubits } => self.lower_qasm(parts, qubits),
             Stmt::StdCall { op, args, dest } => self.lower_std_call(*op, args, dest.as_ref()),

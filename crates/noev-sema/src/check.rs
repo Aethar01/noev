@@ -573,6 +573,7 @@ pub fn check(ast: &Ast) -> (Typed, Vec<Diagnostic>) {
         loops: 0,
         runs: 0,
         in_with: 0,
+        in_adj: 0,
         lent_bindings: None,
         negating: false,
         std_enums: FxHashMap::default(),
@@ -627,6 +628,7 @@ struct Checker<'a> {
     runs: u32,
     /// How many `with`/`do` blocks enclose the current code.
     in_with: u32,
+    in_adj: u32,
     /// While binding a `match` arm's pattern on a lent value: whether the lend is `mut`.
     lent_bindings: Option<bool>,
     /// While checking the operand of `-`: a literal there may reach a signed type's minimum.
@@ -2914,13 +2916,15 @@ impl<'a> Checker<'a> {
                 }
                 false
             }
-            StmtKind::Return(value) if self.runs > 0 || self.in_with > 0 => {
+            StmtKind::Return(value) if self.runs > 0 || self.in_with > 0 || self.in_adj > 0 => {
                 if let Some(value) = value {
                     self.expr(value, Expect::None);
                 }
                 if self.runs > 0 {
                     self.error(stmt.span, "`return` cannot leave a `sample` run")
                         .help = Some("the run's result is its block's last expression".into());
+                } else if self.in_adj > 0 {
+                    self.error(stmt.span, "`return` cannot leave an `adj` block");
                 } else {
                     self.error(stmt.span, "`return` cannot leave a `with`/`do` block")
                         .help = Some("yield the value from the `do` block instead".into());
@@ -3523,7 +3527,19 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            ExprKind::Adj(call) => self.expr(call, Expect::None),
+            ExprKind::Adj(call) => {
+                if let ExprKind::Block(body) = ast.expr(call).kind {
+                    let outer_loops = self.loops;
+                    self.loops = 0;
+                    self.in_adj += 1;
+                    self.block(body, Expect::Discard);
+                    self.in_adj -= 1;
+                    self.loops = outer_loops;
+                    Ty::UNIT
+                } else {
+                    self.expr(call, Expect::None)
+                }
+            }
             ExprKind::BraTest {
                 qubits,
                 parts,

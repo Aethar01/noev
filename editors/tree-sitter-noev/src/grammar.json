@@ -3566,20 +3566,33 @@
       }
     },
     "adj_expression": {
-      "type": "PREC",
-      "value": 11,
+      "type": "PREC_DYNAMIC",
+      "value": 1,
       "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "adj"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "_postfix"
-          }
-        ]
+        "type": "PREC",
+        "value": 11,
+        "content": {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "adj"
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "block"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "_postfix"
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     "measurement_test": {

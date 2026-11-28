@@ -103,7 +103,12 @@ pub fn validate(program: &Program) -> Vec<String> {
                         controls.iter().for_each(|p| check_place(p, &mut report));
                         negated.iter().for_each(|p| check_place(p, &mut report));
                     }
-                    Stmt::CtrlPop | Stmt::WithStart | Stmt::WithDo | Stmt::WithEnd => {}
+                    Stmt::CtrlPop
+                    | Stmt::WithStart
+                    | Stmt::WithDo
+                    | Stmt::WithEnd
+                    | Stmt::AdjStart
+                    | Stmt::AdjEnd => {}
                     Stmt::Sample {
                         dest,
                         func,

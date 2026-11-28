@@ -1912,7 +1912,15 @@ impl Builder<'_> {
             {
                 self.call(id, dest, false)
             }
-            ExprKind::Adj(call) => self.call(call, dest, true),
+            ExprKind::Adj(call) => {
+                if let ExprKind::Block(body) = ast.expr(call).kind {
+                    self.push(Stmt::AdjStart);
+                    self.block_into(body, None);
+                    self.push(Stmt::AdjEnd);
+                } else {
+                    self.call(call, dest, true);
+                }
+            }
             ExprKind::Unary { op, operand } => {
                 let x = self.deref_operand(operand);
                 let op = match op {

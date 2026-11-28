@@ -29,7 +29,7 @@ All gates are methods on `Qubit` taking `mut self -> mut Self` for chaining (`q.
 Controlled and inverse gates use language constructs rather than separate gate names:
 
 - **Controlled:** `ctrl a { b.x() }` (CNOT), `ctrl !a { b.x() }` (zero-controlled X), `ctrl !a, b { c.x() }` (mixed controls), `ctrl a { f(b) }`
-- **Adjoint:** `adj q.s()`, `adj q.t()`, `adj f(r)`
+- **Adjoint:** `adj q.s()`, `adj q.t()`, `adj f(r)`, `adj { a.h(); ctrl a { b.x() } }`
 - **Inline OpenQASM:** `unsafe { qasm("sx {a}; cx {a}, {b};") }` (irreversible, `N013`)
 
 ## Measurement, reset, and release

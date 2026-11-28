@@ -454,7 +454,7 @@ module.exports = grammar({
 
     ownership_expression: ($) => prec.dynamic(1, prec(PREC.unary, seq($.ownership, $._postfix))),
 
-    adj_expression: ($) => prec(PREC.unary, seq('adj', $._postfix)),
+    adj_expression: ($) => prec.dynamic(1, prec(PREC.unary, seq('adj', choice($.block, $._postfix)))),
 
     // The operand is unary, so `<1| mv q and ok` is `(<1| mv q) and ok`.
     measurement_test: ($) => seq($.bra, $._unary_like),

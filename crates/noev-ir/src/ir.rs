@@ -381,6 +381,10 @@ pub enum Stmt {
     /// End the `do` block: invert the recorded `with` gates and release every qubit
     /// allocated in `with`.
     WithEnd,
+    /// Begin an `adj { … }` block: record gates until [`Stmt::AdjEnd`].
+    AdjStart,
+    /// End an `adj { … }` block: replay recorded gates in reverse order, inverted.
+    AdjEnd,
     /// `dest = sample shots { … }`, with the block made into `func`: the distribution of
     /// `func(args)`'s results over `shots` runs, with returned qubits measured at the end of each.
     Sample {
@@ -737,6 +741,8 @@ impl Program {
             Stmt::WithStart => "with start".into(),
             Stmt::WithDo => "with do".into(),
             Stmt::WithEnd => "with end".into(),
+            Stmt::AdjStart => "adj start".into(),
+            Stmt::AdjEnd => "adj end".into(),
             Stmt::Sample {
                 dest,
                 func,

@@ -1841,6 +1841,13 @@ impl Parser<'_> {
             Ident if self.nth_is_word(0, "mv") && self.nth_starts_place(1) => self.own(OwnKind::Mv),
             Ref if self.nth_starts_place(1) => self.own(OwnKind::Ref),
             Mut if self.nth_starts_place(1) => self.own(OwnKind::Mut),
+            Ident if self.nth_is_word(0, "adj") && self.nth(1).kind == LBrace => {
+                self.bump();
+                let block_start = self.span();
+                let block = self.block();
+                let block_expr = self.push(ExprKind::Block(block), block_start);
+                self.push(ExprKind::Adj(block_expr), start)
+            }
             Ident if self.nth_is_word(0, "adj") && self.nth_starts_place(1) => {
                 self.bump();
                 let call = self.postfix();

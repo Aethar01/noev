@@ -870,3 +870,8 @@ fn negative_ctrl_controls() {
     assert_eq!(expr("ctrl !a { b.x() }"), "(ctrl !a)");
     assert_eq!(expr("ctrl !a, b, !r[0] { c.x() }"), "(ctrl !a b !(index r 0))");
 }
+
+#[test]
+fn adj_block() {
+    assert_eq!(expr("adj { q.h(); q.s() }"), "(adj (block))");
+}

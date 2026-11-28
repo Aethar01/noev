@@ -888,6 +888,17 @@ impl Machine<'_> {
                     Err(self.rt.take_error())
                 }
             }
+            Stmt::AdjStart => {
+                unsafe { cabi::noev_rt_adj_start(&mut self.rt) };
+                Ok(())
+            }
+            Stmt::AdjEnd => {
+                if unsafe { cabi::noev_rt_adj_end(&mut self.rt) } {
+                    Ok(())
+                } else {
+                    Err(self.rt.take_error())
+                }
+            }
             Stmt::Sample {
                 dest,
                 func,
