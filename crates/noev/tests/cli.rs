@@ -126,3 +126,64 @@ fn fmt_formats_and_checks_files() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn doc_extracts_markdown_and_html() {
+    let tmp = std::env::temp_dir().join(format!("noev_cli_doc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let file = tmp.join("mylib.nv");
+    std::fs::write(
+        &file,
+        "/// Applies a Hadamard gate.\npub rev fn had(q: mut Qubit) {\n    q.h()\n}\n\n/// A classical constant.\npub const ANSWER: Int = 42\n",
+    )
+    .unwrap();
+
+    // Markdown to stdout
+    let md = noev().args(["doc"]).arg(&file).output().unwrap();
+    assert!(md.status.success(), "{}", String::from_utf8_lossy(&md.stderr));
+    let md_text = String::from_utf8(md.stdout).unwrap();
+    assert!(md_text.contains("## `fn had`"));
+    assert!(md_text.contains("Applies a Hadamard gate."));
+    assert!(md_text.contains("## `const ANSWER`"));
+
+    // HTML to output directory
+    let out_dir = tmp.join("docs");
+    let html = noev()
+        .args(["doc", "--format=html", "-o"])
+        .arg(&out_dir)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(html.status.success(), "{}", String::from_utf8_lossy(&html.stderr));
+    let html_text = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
+    assert!(html_text.contains("<!doctype html>"));
+    assert!(html_text.contains("Applies a Hadamard gate."));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn repl_evaluates_bindings_functions_and_expressions() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = noev()
+        .args(["repl", "--seed=42"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, "fn double(x: Int) -> Int {{ x * 2 }}").unwrap();
+        writeln!(stdin, "let a = 21").unwrap();
+        writeln!(stdin, "double(a)").unwrap();
+        writeln!(stdin, ":quit").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.trim(), "42");
+}

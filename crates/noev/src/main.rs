@@ -1,6 +1,8 @@
 //! The `noev` command-line interface.
 
+mod doc;
 mod lsp;
+mod repl;
 mod report;
 
 use noev::package;
@@ -211,6 +213,32 @@ enum Command {
         paths: Vec<PathBuf>,
     },
 
+    /// Generate Markdown or HTML documentation from `///` doc comments
+    Doc {
+        /// The `.nv` file or package directory to document
+        #[arg(default_value = ".")]
+        file: PathBuf,
+
+        /// Output directory (`index.html` / `index.md`); prints to stdout when omitted
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Output format (`markdown` or `html`)
+        #[arg(long, value_enum, default_value_t = DocFormatChoice::Markdown)]
+        format: DocFormatChoice,
+    },
+
+    /// Start an interactive Noev Read-Eval-Print Loop
+    Repl {
+        /// Seed for the simulator's random numbers
+        #[arg(long, value_name = "N")]
+        seed: Option<u64>,
+
+        /// Execution backend (`ketrs` or `export`)
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
+    },
+
     /// Save a program's circuits without running anything quantum (the same as
     /// `run --backend=export`)
     Export {
@@ -259,6 +287,14 @@ enum ExportFormat {
     Qasm3,
     /// QIR 1.0 (LLVM IR text, `.ll`)
     Qir,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DocFormatChoice {
+    /// GitHub-flavored Markdown
+    Markdown,
+    /// Standalone HTML page
+    Html,
 }
 
 #[derive(clap::Args)]
@@ -514,6 +550,35 @@ fn main() -> ExitCode {
             }
         }
         Command::Fmt { check, paths } => run_fmt(check, &paths),
+        Command::Doc {
+            file,
+            output,
+            format,
+        } => {
+            let loaded = match package::load(&file) {
+                Ok(l) => l,
+                Err(error) => {
+                    anstream::eprintln!("{ERROR}error:{ERROR:#} {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let fmt = match format {
+                DocFormatChoice::Markdown => doc::DocFormat::Markdown,
+                DocFormatChoice::Html => doc::DocFormat::Html,
+            };
+            match doc::write_docs(&loaded.sources, &loaded.ast, fmt, output.as_deref()) {
+                Ok(Some(path)) => {
+                    anstream::eprintln!("{NOTE}Generated{NOTE:#} {}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Ok(None) => ExitCode::SUCCESS,
+                Err(error) => {
+                    anstream::eprintln!("{ERROR}error:{ERROR:#} {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Command::Repl { seed, backend } => repl::run(seed, backend.as_deref()),
         Command::Export {
             file,
             output,

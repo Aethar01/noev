@@ -130,6 +130,22 @@ Format `.nv` source files in place (preserving comments, kets/bras, closures, an
 noev fmt [--check] [PATHS...]
 ```
 
+## `noev doc`
+
+Extract `///` doc comments and item signatures from a file or package into Markdown or standalone HTML.
+
+```bash
+noev doc [FILE] [--format <markdown|html>] [-o <DIR>]
+```
+
+## `noev repl`
+
+Start an interactive Read-Eval-Print Loop for evaluating classical expressions, definitions, and quantum snippets.
+
+```bash
+noev repl [--seed <N>] [--backend <ketrs|export>]
+```
+
 ## `noev expand`
 
 Print a program's source with inferred `rev` modifiers and implicit `ref`/`mut` lends made explicit.

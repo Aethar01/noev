@@ -9,6 +9,7 @@ before 1.0.
 
 ### Tooling
 
+- Added `noev doc` (`///` documentation generator emitting Markdown or standalone HTML) and `noev repl` (interactive Read-Eval-Print Loop).
 - Added `noev fmt [--check]` comment-preserving source formatter.
 - Added `--message-format=json` (NDJSON diagnostics), `noev new <name> [--lib]` and `noev init [--lib]` package scaffolding, and `noev expand` (printing inferred `rev` modifiers and explicit `ref`/`mut` lends).
 
