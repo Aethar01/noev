@@ -187,3 +187,38 @@ fn repl_evaluates_bindings_functions_and_expressions() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(stdout.trim(), "42");
 }
+
+#[test]
+fn debug_flag_emits_dwarf_metadata_and_builds() {
+    let tmp = std::env::temp_dir().join(format!("noev_cli_dbg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let file = tmp.join("dbg.nv");
+    std::fs::write(&file, "fn main() {\n    print(123)\n}\n").unwrap();
+
+    // LLVM IR with -g contains DWARF compile unit and subprogram metadata.
+    let ir = noev()
+        .args(["build", "--emit=llvm-ir", "-g"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(ir.status.success(), "{}", String::from_utf8_lossy(&ir.stderr));
+    let ir_text = String::from_utf8(ir.stdout).unwrap();
+    assert!(ir_text.contains("!DICompileUnit"), "{ir_text}");
+    assert!(ir_text.contains("!DISubprogram"), "{ir_text}");
+
+    // Native Cranelift binary with -g builds and runs cleanly.
+    let bin = tmp.join("dbg_bin");
+    let build = noev()
+        .args(["build", "-g", "--codegen=cranelift", "-o"])
+        .arg(&bin)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let run = Command::new(&bin).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "123");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

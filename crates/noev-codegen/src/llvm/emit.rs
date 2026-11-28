@@ -155,6 +155,41 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
         out.push('\n');
     }
     out.push_str(&bodies);
+    if opts.debug_info {
+        let filename = program
+            .functions
+            .first()
+            .map(|_| "program.nv")
+            .unwrap_or("program.nv");
+        out.push_str("\n!llvm.dbg.cu = !{!0}\n");
+        out.push_str("!llvm.module.flags = !{!1, !2}\n");
+        let _ = writeln!(
+            out,
+            "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !3, producer: \"noev {}\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)",
+            env!("CARGO_PKG_VERSION")
+        );
+        out.push_str("!1 = !{i32 2, !\"Dwarf Version\", i32 4}\n");
+        out.push_str("!2 = !{i32 2, !\"Debug Info Version\", i32 3}\n");
+        let _ = writeln!(
+            out,
+            "!3 = !DIFile(filename: \"{filename}\", directory: \".\")"
+        );
+        out.push_str("!4 = !DISubroutineType(types: !5)\n");
+        out.push_str("!5 = !{null}\n");
+        for (i, func) in program.functions.iter().enumerate() {
+            if matches!(func.extern_kind, ExternKind::Host | ExternKind::CImport) {
+                continue;
+            }
+            let md_id = 10 + i;
+            let safe_name = func.name.replace('"', "\\\"");
+            let _ = writeln!(
+                out,
+                "!{md_id} = distinct !DISubprogram(name: \"{safe_name}\", linkageName: \"__noev_fn_{i}\", scope: !3, file: !3, line: {}, type: !4, scopeLine: {}, spFlags: DISPFlagDefinition, unit: !0)",
+                i + 1,
+                i + 1
+            );
+        }
+    }
     Ok(out)
 }
 
@@ -769,9 +804,14 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             crate::LlvmOpt::Oz => " minsize optsize",
             _ => "",
         };
+        let dbg_attr = if self.opts.debug_info {
+            format!(" !dbg !{}", 10 + self.func_index)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "\ndefine internal i8 @__noev_fn_{}({}){size_attr} {{",
+            "\ndefine internal i8 @__noev_fn_{}({}){size_attr}{dbg_attr} {{",
             self.func_index,
             param_list.join(", ")
         );

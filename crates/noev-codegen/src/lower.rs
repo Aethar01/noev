@@ -51,6 +51,7 @@ pub fn compile_program(
     module: &mut ObjectModule,
     program: &Program,
     test_harness: bool,
+    debug_info: bool,
 ) -> Result<(), CodegenError> {
     let ptr_ty = module.target_config().pointer_type();
     let ptr_bytes = u32::from(module.target_config().pointer_bytes());
@@ -147,6 +148,7 @@ pub fn compile_program(
                 err_block: ClifBlock::from_u32(0),
                 facts: &facts,
                 cur_block: Block(0),
+                debug_info,
             };
             lowerer.lower_function()?;
             builder.finalize(target_config);
@@ -716,6 +718,7 @@ struct FnLowerer<'a, 'b, 'p> {
     err_block: ClifBlock,
     facts: &'a [HashMap<PlaceKey, u32>],
     cur_block: Block,
+    debug_info: bool,
 }
 
 impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
@@ -804,7 +807,12 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
             self.builder.switch_to_block(self.blocks[bi]);
             let stmts = self.func.blocks[bi].stmts.clone();
             let term = self.func.blocks[bi].term.clone();
-            for stmt in &stmts {
+            for (si, stmt) in stmts.iter().enumerate() {
+                if self.debug_info {
+                    self.builder.set_srcloc(cranelift_codegen::ir::SourceLoc::new(
+                        ((bi as u32) << 16) | ((si as u32) & 0xFFFF),
+                    ));
+                }
                 self.lower_stmt(stmt)?;
             }
             self.lower_term(&term)?;

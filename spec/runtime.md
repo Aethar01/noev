@@ -262,7 +262,12 @@ backend reads its own when the program starts, from the environment or the user'
 configuration.
 
 A program can also be built for a dynamic backend, loaded when it starts, so one binary can
-run on a simulator or on hardware. Compiled binaries accept `--backend=NAME[:DEVICE]` (or
+run on a simulator or on hardware. Plug-in shared libraries export `noev_backend_vtable`
+carrying an explicit `abi_version` field (`NOEV_BACKEND_ABI_VERSION`, currently `1`) checked
+on load so mismatched plug-ins fail with a clear version diagnostic instead of UB. Targets
+may also declare `max_loop_iterations = N` (bounding loop iterations while qubits are live)
+and `[capabilities] realtime_classical = false` (rejecting mid-circuit classical feedback on
+targets that do not support real-time branching). Compiled binaries accept `--backend=NAME[:DEVICE]` (or
 `--backend NAME[:DEVICE]`, stopping before `--`, or `NOEV_BACKEND`), `--seed=N`, and
 `-O N` / `--opt-level=N` (or `NOEV_OPT_LEVEL`) to choose the backend, RNG seed, and circuit
 optimization level at launch. It is then checked against the loaded backend's
@@ -324,9 +329,8 @@ they are.
 These files are exactly what a circuit-level backend receives. `--emit=plan` says which
 runs are circuits.
 
-## 8. Open questions
+## 8. Debug information
 
-- **Plug-in interface**: its versioning, so backends built separately from Noev keep working
-  across releases.
-- **Real-time limits**: a gate-level quantum computer will bound how long classical code may
-  run between operations; the compiler would need to check those bounds for a target.
+Passing `-g` / `--debug` to `noev build` emits DWARF debug metadata (`!DICompileUnit`,
+`!DIFile`, `!DISubprogram` in LLVM IR and source locations in Cranelift) so compiled
+binaries and object files carry function and source-location debug info for native debuggers.

@@ -198,12 +198,14 @@ pub trait Backend {
             qubits: None,
             gates: None,
             coupling: None,
+            max_loop_iterations: None,
             capabilities: TargetCapabilities {
                 read_state: false,
                 check_release: false,
                 exact_expectations: self.exact_expectations(),
                 sample_state: false,
                 foreign_while_live: true,
+                realtime_classical: true,
             },
             plugin: None,
         }

@@ -368,6 +368,10 @@ struct OptOptions {
     )]
     llvm_passes: Option<String>,
 
+    /// Emit DWARF debug metadata / source locations (`-g`, `--debug`)
+    #[arg(short = 'g', long = "debug", help_heading = "Codegen Options")]
+    debug: bool,
+
     /// Forward a native CLI flag to LLVM (repeatable)
     #[arg(
         long = "llvm-arg",
@@ -1020,6 +1024,7 @@ fn codegen_options(
             noev_codegen::RuntimeAbi::Noev
         },
         test_harness,
+        debug_info: opt.debug,
     }
 }
 
