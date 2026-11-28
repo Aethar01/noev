@@ -419,6 +419,14 @@ pub trait Backend {
 }
 ";
 
+/// The standard library's `std::convert` module (`spec/types.md` §4, §6), parsed when a
+/// program names `convert` or `From`: lossless conversions via `From<T>`.
+const STD_CONVERT: &str = "
+pub trait From<T> {
+    fn from(value: T) -> Self
+}
+";
+
 /// The standard library's `std::cmp` module (`spec/types.md` §6), parsed when a program names
 /// `cmp`: the traits behind `==`, `!=`, `<`, `<=`, `>` and `>=` on a program's own types.
 const STD_CMP: &str = "
@@ -639,8 +647,9 @@ impl Ast {
         let measure = named("Measure") || (generic && named("measure"));
         let ops = named("ops");
         let cmp = named("cmp");
+        let convert = named("convert") || named("From");
         let backend = named("backend");
-        if self.std.is_none() && (named("std") || measure) {
+        if self.std.is_none() && (named("std") || measure || convert) {
             let std = self.add_package("std");
             let root = self.package(std).root;
             for name in STD_MODULES {
@@ -653,6 +662,10 @@ impl Ast {
             if cmp {
                 let module = self.add_module(root, "cmp");
                 self.std_module(module, STD_CMP);
+            }
+            if convert {
+                let module = self.add_module(root, "convert");
+                self.std_module(module, STD_CONVERT);
             }
             if backend {
                 let module = self.add_module(root, "backend");

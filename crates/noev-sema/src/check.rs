@@ -835,6 +835,11 @@ impl<'a> Checker<'a> {
             {
                 self.t.types.ops[op] = Some(id.0);
             }
+            if Some(ast.module(self.module).package) == ast.std_package()
+                && ast.name(name) == "From"
+            {
+                self.t.types.from_trait = Some(id.0);
+            }
             for &f in ast.list(fns) {
                 self.t.fn_traits.insert(f, id);
                 self.t.impl_names.insert(f, ast.function(f).name);
@@ -1396,7 +1401,8 @@ impl<'a> Checker<'a> {
                 self.error(info.span, message);
             }
         }
-        // Coherence: the `impl` is in the package of the trait or of the type.
+        // Coherence: the `impl` is in the package of the trait, of the type, or of a local
+        // type argument of a generic trait (e.g. `impl From<Local> for Float`).
         let impl_module = self.scopes.item_module(
             ast.list(ast.root)
                 .iter()
@@ -1406,18 +1412,25 @@ impl<'a> Checker<'a> {
         );
         let package = ast.module(impl_module).package;
         let trait_package = ast.module(self.scopes.item_module(trait_info.item)).package;
-        let type_package = self.struct_of(info.self_ty).and_then(|s| {
-            let template = self.t.types.structs[s.index()].template.unwrap_or(s);
-            let item = self
-                .item_structs
-                .iter()
-                .position(|&id| id == Some(template))?;
-            Some(
-                ast.module(self.scopes.item_module(ItemId::from_index(item)))
-                    .package,
-            )
-        });
-        if package != trait_package && type_package != Some(package) {
+        let pkg_of = |ty: Ty| {
+            self.struct_of(ty).and_then(|s| {
+                let template = self.t.types.structs[s.index()].template.unwrap_or(s);
+                let item = self
+                    .item_structs
+                    .iter()
+                    .position(|&id| id == Some(template))?;
+                Some(
+                    ast.module(self.scopes.item_module(ItemId::from_index(item)))
+                        .package,
+                )
+            })
+        };
+        let type_package = pkg_of(info.self_ty);
+        let local_trait_arg = info
+            .trait_args
+            .iter()
+            .any(|&arg| pkg_of(self.t.types.deref(arg)) == Some(package));
+        if package != trait_package && type_package != Some(package) && !local_trait_arg {
             let message = format!(
                 "an `impl` of `{trait_name}` for {shown} must be in the package of `{trait_name}` or of the type"
             );
@@ -1826,8 +1839,11 @@ impl<'a> Checker<'a> {
                     })
                 });
         }
-        // Built-in types implement `std::ops` by their built-in operators.
-        if types.builtin_op(trait_id.0, ty, args).is_some() {
+        // Built-in types implement `std::ops` by their built-in operators, and
+        // `std::convert::From` by their built-in lossless conversions.
+        if types.builtin_op(trait_id.0, ty, args).is_some()
+            || types.builtin_from(trait_id.0, ty, args)
+        {
             return true;
         }
         if Some(trait_id.0) == types.measure {
@@ -4590,7 +4606,7 @@ impl<'a> Checker<'a> {
     /// The help for a standard-library name used without its `use`, if it is one.
     fn std_help(&self, name: Symbol) -> Option<String> {
         let text = self.name(name);
-        let module = resolve::std_module_of(text)?;
+        let module = resolve::std_module_of(text).or_else(|| (text == "From").then_some("convert"))?;
         Some(format!(
             "`{text}` is in `std::{module}`, which the prelude does not import: add \
              `use std::{module}::{text}`"
@@ -5570,6 +5586,9 @@ impl<'a> Checker<'a> {
         if let Some(ty) = self.builtin_call(id, &text, args, span) {
             return ty;
         }
+        if let Some(ty) = self.try_type_call(id, callee, None, name, args, expect, span) {
+            return ty;
+        }
         let message = if self.names(name, Ns::Type) {
             format!("`{text}` is a struct; create one with `{text} {{ … }}`")
         } else {
@@ -5577,6 +5596,74 @@ impl<'a> Checker<'a> {
         };
         self.error(callee_expr.span, message);
         self.skip_args(args)
+    }
+
+    /// Resolves a type called as a conversion `Target(x)` (including aliases to built-in
+    /// types and any type implementing `std::convert::From`, `spec/types.md` §4).
+    #[allow(clippy::too_many_arguments)]
+    fn try_type_call(
+        &mut self,
+        id: ExprId,
+        callee: ExprId,
+        at: Option<ModuleId>,
+        name: Symbol,
+        args: &[ExprId],
+        expect: Expect,
+        span: Span,
+    ) -> Option<Ty> {
+        let callee_span = self.ast.expr(callee).span;
+        let target = self.path_type(at, name, callee_span)?;
+        let target = self.instantiate_target(target, callee, expect, callee_span);
+        if self.t.types.is_builtin_convertible(target) {
+            return Some(self.conversion(id, target, args, span));
+        }
+        let from_id = self.t.types.from_trait?;
+        if !self.implements(target, TraitId(from_id), None) {
+            return None;
+        }
+        let from_fn = self.t.traits[from_id as usize].fns[0];
+        let sig = self.t.fns[from_fn.index()].sig.clone();
+        self.t.callees[id.index()] = Some(Callee::Fn(from_fn));
+        Some(self.method_args(id, from_fn, &sig, Some(target), None, args, span))
+    }
+
+    /// Instantiates a generic struct/enum `target` for `Target::<A>(x)` or `Target::from(x)`
+    /// from explicit turbofish arguments or `expect`.
+    fn instantiate_target(&mut self, target: Ty, callee: ExprId, expect: Expect, span: Span) -> Ty {
+        let Some(s) = self.struct_of(target) else {
+            return target;
+        };
+        if !self.struct_params.contains_key(&s) {
+            return target;
+        }
+        let given = self.ast.list(self.ast.path_args(callee)).to_vec();
+        if !given.is_empty() {
+            let params = self.t.types.structs[s.index()].args.clone();
+            if given.len() != params.len() {
+                let message = format!(
+                    "this takes {} type argument{}, but {} {} given",
+                    params.len(),
+                    if params.len() == 1 { "" } else { "s" },
+                    given.len(),
+                    if given.len() == 1 { "was" } else { "were" }
+                );
+                self.error(span, message);
+                return target;
+            }
+            let resolved: Vec<Ty> = given.iter().map(|&t| self.resolve_type_arg(t)).collect();
+            if self.check_arg_kinds(&params, &resolved, span) {
+                let instance = self.t.types.instantiate(s, resolved);
+                return self.t.types.struct_ty(instance);
+            }
+            return target;
+        }
+        if let Some(want) = expect.ty()
+            && let Some(w) = self.struct_of(self.t.types.deref(want))
+            && self.t.types.structs[w.index()].template == Some(s)
+        {
+            return self.t.types.deref(want);
+        }
+        target
     }
 
     fn call(
@@ -5618,6 +5705,11 @@ impl<'a> Checker<'a> {
                             }
                         }
                         None => {}
+                    }
+                    if let Some(ty) =
+                        self.try_type_call(id, callee, Some(module), *name, args, expect, span)
+                    {
+                        return ty;
                     }
                     let message =
                         format!("cannot find the function `{}`", self.path_text(segments));
@@ -5675,6 +5767,13 @@ impl<'a> Checker<'a> {
                 }
                 if let [ty_name, name] = *rest
                     && let Some(target) = self.path_type(at, ty_name, path_span)
+                    && self.t.types.is_builtin_convertible(target)
+                    && self.name(name) == "from"
+                {
+                    return self.conversion(id, target, args, span);
+                }
+                if let [ty_name, name] = *rest
+                    && let Some(target) = self.path_type(at, ty_name, path_span)
                     && target.width().is_some()
                     && self.name(name) == "try_from"
                 {
@@ -5683,6 +5782,11 @@ impl<'a> Checker<'a> {
                 if let [ty_name, name] = *rest
                     && let Some(ty) = self.path_type(at, ty_name, path_span)
                 {
+                    let ty = if self.name(name) == "from" {
+                        self.instantiate_target(ty, callee, expect, path_span)
+                    } else {
+                        ty
+                    };
                     if let Some((callee_kind, sig)) = self.lookup_method(ty, name, path_span) {
                         if let Callee::Fn(f) = callee_kind {
                             self.method_visible(f, path_span);
@@ -6385,6 +6489,25 @@ impl<'a> Checker<'a> {
         let ty = self.expr(arg, Expect::Hint(target));
         let from = self.t.types.deref(ty);
         if !self.t.types.is_wildcard(from) && !prelude::converts(&self.t.types, from, target) {
+            if let Some(from_id) = self.t.types.from_trait {
+                let matched = if self.implements(target, TraitId(from_id), Some(&[ty])) {
+                    Some(ty)
+                } else if from != ty
+                    && self.t.types.linearity(from) == Kind::Copyable
+                    && self.implements(target, TraitId(from_id), Some(&[from]))
+                {
+                    self.coerce(arg, ty, from);
+                    Some(from)
+                } else {
+                    None
+                };
+                if let Some(src_ty) = matched {
+                    let from_fn = self.t.traits[from_id as usize].fns[0];
+                    self.t.callees[id.index()] = Some(Callee::Fn(from_fn));
+                    self.record_call(id, from_fn, vec![target, src_ty]);
+                    return target;
+                }
+            }
             let message = format!(
                 "{} cannot be converted to {}",
                 self.show(from),

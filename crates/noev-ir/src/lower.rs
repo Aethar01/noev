@@ -810,6 +810,28 @@ impl<'a> Builder<'a> {
         Some(op)
     }
 
+    /// For a call `call` of `std::convert::From::from` on a built-in type (e.g. generic
+    /// `T: From<Int>` instantiated with `Float`), the built-in target type to convert to.
+    fn builtin_from(&mut self, f: ast::FnId, call: ExprId) -> Option<Ty> {
+        let &t = self.typed.fn_traits.get(&f)?;
+        if Some(t.index() as u32) != self.types.from_trait {
+            return None;
+        }
+        let args: Vec<Ty> = self.typed.type_args.get(&call)?.clone();
+        let args: Vec<Ty> = args.into_iter().map(|a| self.subst(a)).collect();
+        let (&self_ty, rest) = args.split_first()?;
+        if self
+            .typed
+            .impl_for(self.types, t, rest, self_ty)
+            .is_some()
+        {
+            return None;
+        }
+        self.types
+            .builtin_from(t.index() as u32, self_ty, Some(rest))
+            .then_some(self_ty)
+    }
+
     fn measured_by_parts(&mut self, f: ast::FnId, call: ExprId) -> Option<Ty> {
         let &t = self.typed.fn_traits.get(&f)?;
         if Some(t.index() as u32) != self.types.measure {
@@ -2607,6 +2629,16 @@ impl Builder<'_> {
                 .first()
                 .expect("`measure`");
             return self.measure_into(dest, source, self_ty, measure);
+        }
+        // `std::convert::From::from` on a built-in type in generic code is a built-in conversion.
+        if let Callee::Fn(f) = callee
+            && let Some(target) = self.builtin_from(f, id)
+        {
+            let op = self.operand(args[0]);
+            if let Some(dest) = dest {
+                self.assign(dest, Rvalue::Convert(target, op));
+            }
+            return;
         }
         // A `std::ops` or `std::cmp` trait's function on a built-in type is its built-in operator.
         if let Callee::Fn(f) = callee

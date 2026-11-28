@@ -1,0 +1,32 @@
+use std::convert::From
+
+struct Tag {
+    id: Int,
+}
+
+impl From<Int> for Tag {
+    fn from(id: Int) -> Tag {
+        Tag { id }
+    }
+}
+
+impl From<Tag> for Int {
+    fn from(t: Tag) -> Int {
+        t.id
+    }
+}
+
+fn make<T: From<Int>>(x: Int) -> T {
+    T(x)
+}
+
+fn main() {
+    let t1 = Tag(1)
+    let t2 = Tag::from(2)
+    let n1 = Int(t1)
+    let n2 = Int::from(t2)
+    let f = Float::from(n1 + n2)
+    let g = make::<Float>(10)
+    let t3 = make::<Tag>(20)
+    let _ = (f, g, t3)
+}

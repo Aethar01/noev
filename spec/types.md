@@ -294,8 +294,25 @@ what can happen:
 | Lossy     | A method named for its effect | `f.trunc()`, `f.round()`, `f.floor()`, `f.ceil()` |
 | Can fail  | `T::try_from(x)`              | `u8::try_from(n)`, `i32::try_from(x)`: a `Result<T, String>` |
 
-`Float(n)` is shorthand for `Float::from(n)`. User-defined `From` conversions are reserved
-for a future version.
+`Float(n)` is shorthand for `Float::from(n)`. Programs can define their own lossless
+conversions by implementing `std::convert::From<T>`:
+
+```noev
+use std::convert::From
+
+struct Radians { value: Float }
+
+impl From<Float> for Radians {
+    fn from(value: Float) -> Radians { Radians { value } }
+}
+
+let a = Radians(1.5)         // shorthand for Radians::from(1.5)
+```
+
+Built-in lossless conversions below also satisfy `From<T>`, so `Float::from(n)` works
+directly and generic bounds such as `T: From<Int>` accept both built-in and user-defined
+types. Calling `Target(x)` or `Target::from(x)` resolves through `From` for any type
+(struct, enum, alias, or bounded type parameter) that implements it.
 
 | Conversion                 | Form              | Rule                                  |
 | -------------------------- | ----------------- | ------------------------------------- |
@@ -597,8 +614,7 @@ there; a `rev` one cannot measure, so it keeps a run a circuit.)
 ### Not yet
 
 Arithmetic in sizes beyond `+`, `*` by a number and subtracting what is added (`N - M`,
-`N * M`, `N / 2`); `From` beyond the
-built-in conversions; `impl Trait` arguments;
+`N * M`, `N / 2`); `impl Trait` arguments;
 closures; the quantum interfaces `Oracle`, `Ansatz` and `Observable` in the standard library.
 
 ## 7. Printing and formatting

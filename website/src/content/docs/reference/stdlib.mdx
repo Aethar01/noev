@@ -16,6 +16,7 @@ Everything in the **prelude** is available without `use`. Other standard library
 | `std::fourier` | `fft`, `ifft` |
 | `std::ops` | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`, `Neg`, `BitNot`, and `*Assign` traits |
 | `std::cmp` | `Eq`, `Ord` |
+| `std::convert` | `From` |
 | `std::io` | `stdout`, `stderr`, `stdin`, `IoStream`, `Stdin` |
 | `std::env` | `var`, `args`, `current_dir` |
 | `std::fs` | `read_to_string`, `read`, `write`, `write_bytes`, `exists`, `create_dir_all`, `remove_file` |
@@ -54,11 +55,11 @@ Noev has no implicit casts:
 
 | Form | Examples | Behaviour |
 | --- | --- | --- |
-| Constructor call | `Float(n)`, `Int(b)`, `Bool(b)`, `Bit(flag)`, `Complex(x)`, `i64(u8_val)`, `u8(bits)` | Lossless / widening (or conventional float rounding) |
+| Constructor call / `From` | `Float(n)`, `Float::from(n)`, `Int(b)`, `Bool(b)`, `Bit(flag)`, `Complex(x)`, `i64(u8_val)`, `u8(bits)`, `MyType(x)` | Lossless / widening (built-in or `std::convert::From<T>`) |
 | Named method | `f.trunc()`, `f.round()`, `f.floor()`, `f.ceil()`, `x.bits()`, `z.re()`, `z.abs()` | Explicit lossy or component extraction |
 | Checked `try_from` | `u8::try_from(n)`, `i32::try_from(x)` | Returns `Result<T, String>` |
 
-Bit arrays `[Bit; N]` (`N` = 8, 16, 32, 64) convert to/from `uN` in big-endian reading order via `u8(bits)` and `x.bits()`.
+Bit arrays `[Bit; N]` (`N` = 8, 16, 32, 64) convert to/from `uN` in big-endian reading order via `u8(bits)` and `x.bits()`. User-defined types can implement `std::convert::From<T>` to support both `Target::from(x)` and the `Target(x)` shorthand, as well as generic bounds like `T: From<Int>`.
 
 ---
 

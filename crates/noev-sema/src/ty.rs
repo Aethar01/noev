@@ -349,6 +349,9 @@ pub struct Types {
     /// `std::ops`'s traits, in the order of [`OPS`], by their positions in the checker's
     /// table of traits, once a program uses them.
     pub ops: [Option<u32>; OPS.len()],
+    /// `std::convert::From`, by its position in the checker's table of traits, once a
+    /// program uses it.
+    pub from_trait: Option<u32>,
 }
 
 macro_rules! basic {
@@ -374,6 +377,7 @@ macro_rules! basic {
                     instances: FxHashMap::default(),
                     measure: None,
                     ops: [None; OPS.len()],
+                    from_trait: None,
                 }
             }
         }
@@ -1359,6 +1363,28 @@ impl Types {
                 };
                 (self.builtin_binary(op, self_ty, rhs) == Some(self_ty)).then_some(Ty::UNIT)
             }
+        }
+    }
+
+    /// Whether `ty` is a built-in scalar target for `From` conversions (`spec/types.md` §4).
+    pub fn is_builtin_convertible(&self, ty: Ty) -> bool {
+        ty.is_number() || ty.is_complex() || matches!(ty, Ty::BIT | Ty::BOOL)
+    }
+
+    /// Whether `target` implements `std::convert::From<from>` via Noev's built-in lossless
+    /// conversions (`spec/types.md` §4).
+    pub fn builtin_from(&self, trait_index: u32, target: Ty, args: Option<&[Ty]>) -> bool {
+        if Some(trait_index) != self.from_trait || !self.is_builtin_convertible(target) {
+            return false;
+        }
+        match args {
+            Some(&[from]) => {
+                !self.is_wildcard(from)
+                    && !self.is_wildcard(target)
+                    && crate::prelude::converts(self, from, target)
+            }
+            Some(_) => false,
+            None => true,
         }
     }
 

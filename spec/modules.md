@@ -164,6 +164,7 @@ The other standard-library items live in modules of their own:
 | `Backend`, `Target`, `Level`, `Capabilities`, `Circuit`, `Instruction`, `Op`, `GateKind`, `Shots`, `ShotCount`, `BackendError` | `std::backend` |
 | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`, `Neg`, `BitNot`, and the `…Assign` traits | `std::ops` |
 | `Eq`, `Ord`           | `std::cmp`          |
+| `From`                | `std::convert`      |
 
 A name used without its import is an error whose diagnostic suggests the `use` line.
 Naming the prelude directly as `std::prelude` and paths rooted at `core` are reserved.
