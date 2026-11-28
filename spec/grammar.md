@@ -131,7 +131,7 @@ type-checked, each format spec is checked against its value's type
 ### Operators and punctuation
 
 ```
-+  -  *  /  %  &  |  ^  ~  <<  >>
++  -  *  /  %  &  |  ^  ~  <<  >>  !
 == != <  <=  >  >=  and  or  not
 =  += -= *= /= %= &= |= ^= <<= >>=
 .  ,  ;  :  ::  ->  =>  ..  ..=  ?  (  )  [  ]  {  }
@@ -211,7 +211,10 @@ trait_def   = "trait" IDENT [ generics ] "{" { trait_item sep } "}" ;
 trait_item  = fn_sig | fn_def | "type" IDENT [ ":" bounds ] ;
 fn_sig      = [ "test" [ "(" "fail" [ "=" STRING ] ")" ] ]
               [ "unsafe" ] [ "rev" ] [ "circuit" ] "fn" IDENT [ generics ]
-              "(" [ params ] ")" [ "->" type ] [ where_clause ] ;
+              "(" [ params ] ")" [ "->" type ] [ where_clause ]
+              [ rev_clauses ] ;
+rev_clauses = rev_clause { "," rev_clause } ;
+rev_clause  = ( "adj" | "ctrl" ) "=" path ;
 impl_def    = "impl" [ generics ] bound "for" type [ where_clause ] "{" { impl_item sep } "}" ;
 impl_item   = fn_def | "type" IDENT "=" type ;
 extern_def  = "extern" fn_sig                                    (* host function *)
@@ -486,7 +489,7 @@ Highest first. Binary operators are left-associative; comparisons cannot be chai
 
 | Level | Operators                                        |
 | ----- | ------------------------------------------------ |
-| 1     | `.` field and method, `[]` index, `()` call, `::` path |
+| 1     | `.` field and method, `[]` index, `()` call, `?` try, `::` path |
 | 2     | unary `-` `~`, `mv`, `ref`, `mut`, `adj`, bra test |
 | 3     | `*` `/` `%`                                      |
 | 4     | `+` `-`                                          |
@@ -565,5 +568,4 @@ fn main() {
 
 ## 4. Open questions
 
-- **Closures.** If added, the `|x| …` form can coexist with kets, because a ket contains
-  only `0 1 + -`, `(+i)`/`(-i)` or `{…}` and ends in `>`.
+(None currently open — closures (`|x| …`, `mv |x| …`) are specified above and in [types.md](types.md) §6.)

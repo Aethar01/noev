@@ -589,3 +589,46 @@ fn files_of_a_package_are_checked_together() {
     assert_eq!(diagnostics[0]["range"]["start"]["line"], 1);
     client.stop();
 }
+
+#[test]
+fn utf8_completion_and_field_rename_preserve_syntax() {
+    let src = "// State |ψ⟩\nstruct Gate {\n    angle: Float\n}\n\nfn main() {\n    let g = Gate { angle: 1.0 }\n    let x = g.angle\n    print(x)\n}\n";
+    let mut client = Client::start();
+    let uri = "file:///tmp/utf8_rename.nv";
+    client.open(uri, src);
+    assert!(client.diagnostics().is_empty());
+
+    // Completion directly after a non-ASCII UTF-8 character (`⟩`) must not panic.
+    let comp = client.at("textDocument/completion", uri, 0, 12);
+    assert!(comp.is_array(), "{comp}");
+
+    // Renaming struct field `angle` must only replace the identifier, preserving `: Float`.
+    let rename = client.request(
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 2, "character": 5 },
+            "newName": "theta"
+        }),
+    );
+    let edits = rename["changes"][uri].as_array().expect("rename edits");
+    assert!(!edits.is_empty(), "{rename}");
+    let decl_edit = edits
+        .iter()
+        .find(|e| e["range"]["start"]["line"] == 2)
+        .expect("field declaration edit");
+    assert_eq!(decl_edit["range"]["start"]["character"], 4, "{decl_edit}");
+    assert_eq!(decl_edit["range"]["end"]["character"], 9, "{decl_edit}");
+
+    // Invalid identifier for rename (keyword) returns null.
+    let bad_rename = client.request(
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 2, "character": 5 },
+            "newName": "fn"
+        }),
+    );
+    assert!(bad_rename.is_null(), "{bad_rename}");
+    client.stop();
+}

@@ -56,7 +56,7 @@
               "patterns": [
                 {
                   "name": "constant.other.format-spec.noev",
-                  "match": ":[^}]+"
+                  "match": "(?<!:):(?!:)[^}]+"
                 },
                 { "include": "$self" }
               ]

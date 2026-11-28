@@ -76,6 +76,7 @@ pub fn load_with(path: &Path, open: &HashMap<PathBuf, String>) -> Result<Loaded,
             default_backend: None,
         },
         packages: HashMap::new(),
+        package_versions: HashMap::new(),
         stack: Vec::new(),
         manifest: 0,
         pinned,
@@ -115,6 +116,7 @@ pub fn load_integration_test(pkg_dir: &Path, test_file: &Path) -> Result<Loaded,
             default_backend: None,
         },
         packages: HashMap::new(),
+        package_versions: HashMap::new(),
         stack: Vec::new(),
         manifest: 0,
         pinned: HashMap::new(),
@@ -223,13 +225,15 @@ struct Loader<'o> {
     loaded: Loaded,
     /// The packages loaded so far, by their directory.
     packages: HashMap<PathBuf, PackageId>,
+    /// The `[package] version` of each loaded package directory, for diamond dep checks.
+    package_versions: HashMap<PathBuf, Option<String>>,
     /// The packages being loaded, outermost first, to catch a cycle.
     stack: Vec<PathBuf>,
     /// The first offset of the manifest of the package whose modules are being loaded, for
     /// errors about files.
     manifest: u32,
-    /// Existing pinned entries read from the root package's `noev.lock`.
-    pinned: HashMap<String, LockEntry>,
+    /// Existing pinned entries read from the root package's `noev.lock`, keyed by `(name, source)`.
+    pinned: HashMap<(String, String), LockEntry>,
     /// Resolved dependencies collected during loading (for writing `noev.lock`).
     resolved_locks: Vec<LockEntry>,
     /// Whether any git dependency was used.
@@ -302,6 +306,13 @@ impl Loader<'_> {
             return Ok(None);
         }
         if let Some(&id) = self.packages.get(&canonical) {
+            if let Some(req) = requested {
+                let ver = self
+                    .package_versions
+                    .get(&canonical)
+                    .and_then(|v| v.clone());
+                self.check_version_req(req, ver.as_deref());
+            }
             return Ok(Some(id));
         }
         let manifest_path = dir.join("noev.toml");
@@ -387,48 +398,8 @@ impl Loader<'_> {
                     None
                 }
             });
-        if let Some(req) = requested
-            && let Some((req_str, req_span)) = &req.version_req
-        {
-            match pkg_version.as_deref() {
-                Some(ver_str) => match (SemVer::parse(ver_str), parse_version_req(req_str)) {
-                    (Some(ver), Some(preds)) => {
-                        if !preds.iter().all(|p| p.matches(&ver)) {
-                            self.error(
-                                *req_span,
-                                format!(
-                                    "dependency `{}` has version `{ver_str}`, which does not satisfy `{req_str}`",
-                                    req.name
-                                ),
-                            );
-                        }
-                    }
-                    (None, _) => {
-                        self.error(
-                            *req_span,
-                            format!(
-                                "dependency `{}` has invalid semver version `{ver_str}`",
-                                req.name
-                            ),
-                        );
-                    }
-                    (_, None) => {
-                        self.error(
-                            *req_span,
-                            format!("invalid version requirement `{req_str}`"),
-                        );
-                    }
-                },
-                None => {
-                    self.error(
-                        *req_span,
-                        format!(
-                            "dependency `{}` has no `[package] version` to satisfy `{req_str}`",
-                            req.name
-                        ),
-                    );
-                }
-            }
+        if let Some(req) = requested {
+            self.check_version_req(req, pkg_version.as_deref());
         }
 
         // The root module: `src/main.nv` for a program, `src/lib.nv` for a library.
@@ -464,6 +435,7 @@ impl Loader<'_> {
 
         let id = self.loaded.ast.add_package(&name);
         self.packages.insert(canonical.clone(), id);
+        self.package_versions.insert(canonical.clone(), pkg_version);
         self.stack.push(canonical);
         let root = self.loaded.ast.package(id).root;
         let text = self.read(&root_file)?;
@@ -535,15 +507,19 @@ impl Loader<'_> {
                         };
                         if let Some(git_url) = git_val {
                             self.has_git_dep = true;
+                            let (lock_source, target_ref) = if let Some(r) = git_rev.as_deref() {
+                                (format!("git+{git_url}?rev={r}"), Some(r))
+                            } else if let Some(t) = git_tag.as_deref() {
+                                (format!("git+{git_url}?tag={t}"), Some(t))
+                            } else if let Some(b) = git_branch.as_deref() {
+                                (format!("git+{git_url}?branch={b}"), Some(b))
+                            } else {
+                                (format!("git+{git_url}"), None)
+                            };
                             let pinned_rev = self
                                 .pinned
-                                .get(&dep_key)
-                                .filter(|e| e.source == format!("git+{git_url}"))
+                                .get(&(dep_key.clone(), lock_source.clone()))
                                 .and_then(|e| e.rev.as_deref());
-                            let target_ref = git_rev
-                                .as_deref()
-                                .or(git_tag.as_deref())
-                                .or(git_branch.as_deref());
                             match fetch_git_dep(&git_url, target_ref, pinned_rev) {
                                 Ok((checkout_dir, resolved_sha)) => {
                                     let ver = read_pkg_version(&checkout_dir)
@@ -555,7 +531,7 @@ impl Loader<'_> {
                                         self.resolved_locks.push(LockEntry {
                                             name: dep_key,
                                             version: ver,
-                                            source: format!("git+{git_url}"),
+                                            source: lock_source,
                                             rev: Some(resolved_sha),
                                         });
                                     }
@@ -603,12 +579,61 @@ impl Loader<'_> {
         Ok(Some(id))
     }
 
+    fn check_version_req(&mut self, req: &Requested, pkg_version: Option<&str>) {
+        let Some((req_str, req_span)) = &req.version_req else {
+            return;
+        };
+        match pkg_version {
+            Some(ver_str) => match (SemVer::parse(ver_str), parse_version_req(req_str)) {
+                (Some(ver), Some(preds)) => {
+                    if !preds.iter().all(|p| p.matches(&ver)) {
+                        self.error(
+                            *req_span,
+                            format!(
+                                "dependency `{}` has version `{ver_str}`, which does not satisfy `{req_str}`",
+                                req.name
+                            ),
+                        );
+                    }
+                }
+                (None, _) => {
+                    self.error(
+                        *req_span,
+                        format!(
+                            "dependency `{}` has invalid semver version `{ver_str}`",
+                            req.name
+                        ),
+                    );
+                }
+                (_, None) => {
+                    self.error(
+                        *req_span,
+                        format!("invalid version requirement `{req_str}`"),
+                    );
+                }
+            },
+            None => {
+                self.error(
+                    *req_span,
+                    format!(
+                        "dependency `{}` has no `[package] version` to satisfy `{req_str}`",
+                        req.name
+                    ),
+                );
+            }
+        }
+    }
+
     /// Loads the modules in the directory `dir`, inside `parent`. In `src/` itself, `main.nv`
-    /// and `lib.nv` are the root module, already loaded. Reads and pre-lexes files in parallel
-    /// when multiple modules are present (`spec/modules.md` §8).
+    /// and `lib.nv` are the root module, already loaded. Reads files in parallel across bounded
+    /// worker threads when multiple modules are present (`spec/modules.md` §8).
     fn modules(&mut self, dir: &Path, parent: ModuleId, is_src: bool) -> Result<(), LoadError> {
         let mut pending: Vec<(ModuleId, PathBuf)> = Vec::new();
-        self.discover_modules(dir, parent, is_src, &mut pending)?;
+        let mut visited_dirs = std::collections::HashSet::new();
+        if let Ok(canon) = dir.canonicalize() {
+            visited_dirs.insert(canon);
+        }
+        self.discover_modules(dir, parent, is_src, &mut visited_dirs, &mut pending)?;
         if pending.len() <= 1 {
             for (module, path) in pending {
                 let text = self.read(&path)?;
@@ -616,30 +641,34 @@ impl Loader<'_> {
             }
             return Ok(());
         }
-        // Read and pre-lex files in parallel across scoped OS threads, then insert in
-        // deterministic sorted order into the AST and SourceMap.
         let open = self.open;
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(pending.len());
+        let chunk_size = pending.len().div_ceil(workers);
         let results: Vec<Result<(ModuleId, PathBuf, String), LoadError>> =
             std::thread::scope(|scope| {
                 let handles: Vec<_> = pending
-                    .into_iter()
-                    .map(|(module, path)| {
+                    .chunks(chunk_size)
+                    .map(|chunk| {
                         scope.spawn(move || {
-                            let text = if let Some(t) = open.get(&path) {
-                                t.clone()
-                            } else {
-                                std::fs::read_to_string(&path)
-                                    .map_err(|e| LoadError::Io(path.clone(), e))?
-                            };
-                            // Warm lexer check in parallel.
-                            let _ = noev_syntax::lex(&text);
-                            Ok((module, path, text))
+                            let mut out = Vec::with_capacity(chunk.len());
+                            for (module, path) in chunk {
+                                let text = if let Some(t) = open.get(path) {
+                                    Ok(t.clone())
+                                } else {
+                                    std::fs::read_to_string(path)
+                                        .map_err(|e| LoadError::Io(path.clone(), e))
+                                };
+                                out.push(text.map(|t| (*module, path.clone(), t)));
+                            }
+                            out
                         })
                     })
                     .collect();
                 handles
                     .into_iter()
-                    .map(|h| h.join().expect("module reader thread panicked"))
+                    .flat_map(|h| h.join().expect("module reader thread panicked"))
                     .collect()
             });
         for item in results {
@@ -654,6 +683,7 @@ impl Loader<'_> {
         dir: &Path,
         parent: ModuleId,
         is_src: bool,
+        visited_dirs: &mut std::collections::HashSet<PathBuf>,
         out: &mut Vec<(ModuleId, PathBuf)>,
     ) -> Result<(), LoadError> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -696,7 +726,12 @@ impl Loader<'_> {
             if is_file {
                 out.push((module, path));
             } else {
-                self.discover_modules(&path, module, false, out)?;
+                if let Ok(canon) = path.canonicalize()
+                    && !visited_dirs.insert(canon)
+                {
+                    continue;
+                }
+                self.discover_modules(&path, module, false, visited_dirs, out)?;
             }
         }
         Ok(())
@@ -707,16 +742,57 @@ impl Loader<'_> {
 // Semver parsing & Cargo-style version requirement matching
 // ---------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SemVer {
     major: u64,
     minor: u64,
     patch: u64,
+    /// Optional pre-release suffix (`1.0.0-alpha.1` -> `Some("alpha.1")`).
+    pre: Option<String>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)) {
+            Ordering::Equal => match (&self.pre, &other.pre) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => {
+                    for (pa, pb) in a.split('.').zip(b.split('.')) {
+                        let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+                            (Ok(na), Ok(nb)) => na.cmp(&nb),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => pa.cmp(pb),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    a.split('.').count().cmp(&b.split('.').count())
+                }
+            },
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl SemVer {
     fn parse(s: &str) -> Option<Self> {
-        let core = s.trim().split(['-', '+']).next()?;
+        let without_build = s.trim().split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (c, Some(p.to_string())),
+            Some(_) => return None,
+            None => (without_build, None),
+        };
         let mut parts = core.split('.');
         let major = parts.next()?.parse().ok()?;
         let minor = parts.next().map_or(Some(0), |p| p.parse().ok())?;
@@ -728,6 +804,7 @@ impl SemVer {
             major,
             minor,
             patch,
+            pre,
         })
     }
 }
@@ -743,7 +820,7 @@ enum Op {
     Le,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct VersionPred {
     op: Op,
     ver: SemVer,
@@ -763,27 +840,31 @@ impl VersionPred {
                 }
                 let upper = if self.ver.major > 0 {
                     SemVer {
-                        major: self.ver.major + 1,
+                        major: self.ver.major.saturating_add(1),
                         minor: 0,
                         patch: 0,
+                        pre: None,
                     }
                 } else if self.ver.minor > 0 || parts == 2 {
                     SemVer {
                         major: 0,
-                        minor: self.ver.minor + 1,
+                        minor: self.ver.minor.saturating_add(1),
                         patch: 0,
+                        pre: None,
                     }
                 } else if parts == 1 {
                     SemVer {
                         major: 1,
                         minor: 0,
                         patch: 0,
+                        pre: None,
                     }
                 } else {
                     SemVer {
                         major: 0,
                         minor: 0,
-                        patch: self.ver.patch + 1,
+                        patch: self.ver.patch.saturating_add(1),
+                        pre: None,
                     }
                 };
                 *v < upper
@@ -794,15 +875,17 @@ impl VersionPred {
                 }
                 let upper = if parts == 1 {
                     SemVer {
-                        major: self.ver.major + 1,
+                        major: self.ver.major.saturating_add(1),
                         minor: 0,
                         patch: 0,
+                        pre: None,
                     }
                 } else {
                     SemVer {
                         major: self.ver.major,
-                        minor: self.ver.minor + 1,
+                        minor: self.ver.minor.saturating_add(1),
                         patch: 0,
+                        pre: None,
                     }
                 };
                 *v < upper
@@ -892,12 +975,50 @@ fn hash_key(s: &str) -> String {
     format!("{h:016x}")
 }
 
+fn validate_git_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return Err(format!("invalid git URL `{url}`"));
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.contains("::ext::") {
+        return Err(format!("unsupported git transport in `{url}`"));
+    }
+    let allowed_scheme = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ssh://")
+        || lower.starts_with("git://")
+        || lower.starts_with("file://")
+        || url.starts_with("git@")
+        || Path::new(url).exists();
+    if !allowed_scheme {
+        return Err(format!(
+            "unsupported git URL `{url}` (use https://, ssh://, git://, file://, or a local repository path)"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_git_ref(git_ref: &str) -> Result<(), String> {
+    if git_ref.is_empty() || git_ref.starts_with('-') || git_ref.chars().any(char::is_control) {
+        return Err(format!("invalid git reference `{git_ref}`"));
+    }
+    Ok(())
+}
+
 fn fetch_git_dep(
     url: &str,
     requested_ref: Option<&str>,
     pinned_rev: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
     use std::process::Command;
+
+    validate_git_url(url)?;
+    if let Some(r) = requested_ref {
+        validate_git_ref(r)?;
+    }
+    if let Some(r) = pinned_rev {
+        validate_git_ref(r)?;
+    }
 
     let cache_root = git_cache_root();
     std::fs::create_dir_all(&cache_root)
@@ -909,31 +1030,73 @@ fn fetch_git_dep(
     );
     let checkout = cache_root.join(hash_key(&key));
     if !checkout.join(".git").exists() {
-        let _ = std::fs::remove_dir_all(&checkout);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = cache_root.join(format!(
+            ".tmp-{}-{}-{nanos}",
+            std::process::id(),
+            hash_key(&key)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
         let out = Command::new("git")
-            .args(["clone", "--quiet", url])
-            .arg(&checkout)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "protocol.ext.allow=never", "clone", "--quiet", "--", url])
+            .arg(&tmp)
             .output()
             .map_err(|e| format!("cannot run `git clone`: {e}"))?;
         if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&tmp);
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        if let Err(e) = std::fs::rename(&tmp, &checkout) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            if !checkout.join(".git").exists() {
+                return Err(format!("cannot finalize git cache checkout: {e}"));
+            }
         }
     }
     if let Some(target) = pinned_rev.or(requested_ref) {
         let out = Command::new("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
             .current_dir(&checkout)
-            .args(["checkout", "--quiet", target])
+            .args([
+                "-c",
+                "protocol.ext.allow=never",
+                "checkout",
+                "--quiet",
+                "--detach",
+                target,
+                "--",
+            ])
             .output()
             .map_err(|e| format!("cannot run `git checkout`: {e}"))?;
         if !out.status.success() {
             // Try fetching first in case the remote updated.
             let _ = Command::new("git")
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .current_dir(&checkout)
-                .args(["fetch", "--quiet", "--all", "--tags"])
+                .args([
+                    "-c",
+                    "protocol.ext.allow=never",
+                    "fetch",
+                    "--quiet",
+                    "--all",
+                    "--tags",
+                ])
                 .output();
             let retry = Command::new("git")
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .current_dir(&checkout)
-                .args(["checkout", "--quiet", target])
+                .args([
+                    "-c",
+                    "protocol.ext.allow=never",
+                    "checkout",
+                    "--quiet",
+                    "--detach",
+                    target,
+                    "--",
+                ])
                 .output()
                 .map_err(|e| format!("cannot run `git checkout`: {e}"))?;
             if !retry.status.success() {
@@ -942,6 +1105,7 @@ fn fetch_git_dep(
         }
     }
     let rev_out = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .current_dir(&checkout)
         .args(["rev-parse", "HEAD"])
         .output()
@@ -953,7 +1117,7 @@ fn fetch_git_dep(
     Ok((checkout, sha))
 }
 
-fn read_lockfile(path: &Path) -> Option<HashMap<String, LockEntry>> {
+fn read_lockfile(path: &Path) -> Option<HashMap<(String, String), LockEntry>> {
     let text = std::fs::read_to_string(path).ok()?;
     let table = DeTable::parse(&text).ok()?.into_inner();
     let (_, pkgs) = table.iter().find(|(k, _)| k.get_ref() == "package")?;
@@ -978,7 +1142,7 @@ fn read_lockfile(path: &Path) -> Option<HashMap<String, LockEntry>> {
         {
             let rev = get_str("rev");
             map.insert(
-                name.clone(),
+                (name.clone(), source.clone()),
                 LockEntry {
                     name,
                     version,
@@ -991,6 +1155,25 @@ fn read_lockfile(path: &Path) -> Option<HashMap<String, LockEntry>> {
     Some(map)
 }
 
+fn escape_toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn write_lockfile(path: &Path, entries: &[LockEntry]) -> std::io::Result<()> {
     use std::fmt::Write as _;
     let mut sorted: Vec<LockEntry> = entries.to_vec();
@@ -999,11 +1182,11 @@ fn write_lockfile(path: &Path, entries: &[LockEntry]) -> std::io::Result<()> {
     let mut out = String::from("# This file is automatically @generated by Noev.\nversion = 1\n");
     for e in sorted {
         let _ = writeln!(out, "\n[[package]]");
-        let _ = writeln!(out, "name = \"{}\"", e.name);
-        let _ = writeln!(out, "version = \"{}\"", e.version);
-        let _ = writeln!(out, "source = \"{}\"", e.source);
+        let _ = writeln!(out, "name = \"{}\"", escape_toml_string(&e.name));
+        let _ = writeln!(out, "version = \"{}\"", escape_toml_string(&e.version));
+        let _ = writeln!(out, "source = \"{}\"", escape_toml_string(&e.source));
         if let Some(rev) = &e.rev {
-            let _ = writeln!(out, "rev = \"{rev}\"");
+            let _ = writeln!(out, "rev = \"{}\"", escape_toml_string(rev));
         }
     }
     std::fs::write(path, out)

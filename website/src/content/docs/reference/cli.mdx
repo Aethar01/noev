@@ -48,7 +48,7 @@ noev build [OPTIONS] [FILE]
 | `--emit <EMIT>` | Output kind: `binary` (default), `object`, `ir`, `plan`, `qir`, or `llvm-ir` |
 | `--codegen <cranelift\|llvm>` | Native code generator for `binary`, `object`, and `llvm-ir` (`cranelift` by default) |
 | `-O, --opt-level <0..3>` | Overall optimization level (`0` = none, `1` = basic, `2` = default, `3` = aggressive) |
-| `-g, --debug` | Emit DWARF debug metadata / source locations in generated native code and LLVM IR |
+| `-g, --debug` | Emit DWARF debug sections (`--codegen=llvm`) or IR `SourceLoc` annotations (`--codegen=cranelift`) |
 | `--cranelift-opt <none\|speed\|speed-and-size>` | Override Cranelift `opt_level` independently of `-O` |
 | `--llvm-opt <0\|1\|2\|3\|s\|z>` | Override LLVM optimization level independently of `-O` |
 | `--target-cpu <CPU>` | Target CPU for native code generation (e.g. `native`, `generic`, `znver4`, `apple-m3`) |

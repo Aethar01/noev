@@ -2152,10 +2152,13 @@ fn scaffold_package(dir: &Path, explicit_name: Option<&str>, lib: bool, create_d
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && pkg_name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && pkg_name != "_"
+        && noev_syntax::TokenKind::keyword(pkg_name.as_bytes()).is_none()
+        && !matches!(pkg_name.as_str(), "pkg" | "super" | "std" | "core");
     if !valid {
         anstream::eprintln!(
-            "{ERROR}error:{ERROR:#} `{raw_name}` is not a valid package name (use letters, digits, `_`, or `-`)"
+            "{ERROR}error:{ERROR:#} `{raw_name}` is not a valid package name (use a non-keyword Noev identifier)"
         );
         return ExitCode::from(1);
     }
@@ -2188,6 +2191,14 @@ fn scaffold_package(dir: &Path, explicit_name: Option<&str>, lib: bool, create_d
         return ExitCode::from(1);
     }
     let src_dir = dir.join("src");
+    let conflicting_entry = src_dir.join(if lib { "main.nv" } else { "lib.nv" });
+    if conflicting_entry.exists() {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} `{}` already exists (a package cannot have both `src/main.nv` and `src/lib.nv`)",
+            conflicting_entry.display()
+        );
+        return ExitCode::from(1);
+    }
     if let Err(e) = std::fs::create_dir_all(&src_dir) {
         anstream::eprintln!(
             "{ERROR}error:{ERROR:#} cannot create `{}`: {e}",
@@ -2244,7 +2255,7 @@ fn scaffold_package(dir: &Path, explicit_name: Option<&str>, lib: bool, create_d
 
 fn expand_source(checked: &Checked) {
     use noev_syntax::Span;
-    use noev_syntax::ast::{ExprId, ExprKind, ExternKind, OwnKind, TestKind};
+    use noev_syntax::ast::{ExprId, ExprKind, ExternKind, TestKind};
     use std::collections::HashSet;
 
     let rev_info = noev_sema::ownership::reversibility(&checked.ast, &checked.typed);
@@ -2260,12 +2271,18 @@ fn expand_source(checked: &Checked) {
         }
     }
 
-    let files = checked.sources.files();
+    let files: Vec<_> = checked
+        .sources
+        .files()
+        .iter()
+        .filter(|f| f.name.ends_with(".nv"))
+        .collect();
     let multi = files.len() > 1;
     for file in files {
         let file_start = file.start;
         let file_end = file.start + file.text.len() as u32;
         let in_file = |s: Span| s != Span::default() && s.start >= file_start && s.end <= file_end;
+        let tokens = noev_syntax::lex_at(&file.text, file_start).tokens;
 
         let mut edits: Vec<(usize, &'static str)> = Vec::new();
 
@@ -2282,16 +2299,18 @@ fn expand_source(checked: &Checked) {
             {
                 continue;
             }
-            if rev_info.get(idx).is_some_and(|r| r.is_none()) {
-                let s = (decl.span.start - file_start) as usize;
-                let e = (decl.name_span.start - file_start) as usize;
-                if let Some(rel) = file.text[s..e].rfind("fn") {
-                    edits.push((s + rel, "rev "));
-                }
+            if rev_info.get(idx).is_some_and(|r| r.is_none())
+                && let Some(fn_tok) = tokens.iter().find(|t| {
+                    t.kind == noev_syntax::TokenKind::Fn
+                        && t.span.start >= decl.span.start
+                        && t.span.end <= decl.name_span.start
+                })
+            {
+                edits.push(((fn_tok.span.start - file_start) as usize, "rev "));
             }
         }
 
-        // 2. Implicit `ref`/`mut` lends on call arguments.
+        // 2. Implicit `ref`/`mut` lends on place-expression call arguments.
         for (idx, adj) in checked.typed.adjust.iter().enumerate() {
             let noev_sema::check::Adjust::Lend { mutable } = *adj else {
                 continue;
@@ -2304,12 +2323,12 @@ fn expand_source(checked: &Checked) {
             if !in_file(expr.span) {
                 continue;
             }
-            if matches!(
+            if !matches!(
                 expr.kind,
-                ExprKind::Own {
-                    kind: OwnKind::Ref | OwnKind::Mut | OwnKind::Mv,
-                    ..
-                }
+                ExprKind::Name(_)
+                    | ExprKind::Field { .. }
+                    | ExprKind::TupleIndex { .. }
+                    | ExprKind::Index { .. }
             ) {
                 continue;
             }

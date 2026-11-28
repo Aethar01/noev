@@ -29,6 +29,9 @@ struct DocItem {
 pub fn generate(sources: &SourceMap, ast: &Ast, format: DocFormat) -> String {
     let mut sections: Vec<(String, Vec<DocItem>)> = Vec::new();
     for file in sources.files() {
+        if !file.name.ends_with(".nv") {
+            continue;
+        }
         let items = extract_file_items(file, ast);
         sections.push((file.name.clone(), items));
     }
@@ -209,19 +212,37 @@ fn slice_trimmed(text: &str, span: Span, file_start: u32) -> String {
 
 fn extract_header(text: &str, span: Span, file_start: u32) -> String {
     let full = slice_trimmed(text, span, file_start);
-    match full.find('{') {
-        Some(idx) => full[..idx].trim().to_string(),
-        None => full,
+    let mut angle = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    for (idx, ch) in full.char_indices() {
+        match ch {
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '{' if angle == 0 && paren == 0 && bracket == 0 => {
+                return full[..idx].trim().to_string();
+            }
+            _ => {}
+        }
     }
+    full
 }
 
 fn leading_doc_comments(text: &str, offset: usize) -> String {
     let before = &text[..offset.min(text.len())];
-    // Trim partial indentation on the item's own line.
-    let before_line = match before.rfind('\n') {
-        Some(nl) => &before[..nl],
-        None => return String::new(),
+    // Only attach doc comments if the declaration starts its own line (so single-line
+    // `struct Pair { a: Int, b: Int }` fields don't inherit the struct's doc comment).
+    let Some(nl) = before.rfind('\n') else {
+        return String::new();
     };
+    if !before[nl + 1..].trim().is_empty() {
+        return String::new();
+    }
+    let before_line = &before[..nl];
     let mut lines: Vec<&str> = Vec::new();
     for line in before_line.lines().rev() {
         let trimmed = line.trim();

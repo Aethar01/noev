@@ -12,7 +12,7 @@ use lsp_types::{
 use noev_sema::check::{Adjust, Callee};
 use noev_sema::{Ty, TyKind};
 use noev_syntax::ast::{
-    ExprId, ExprKind, ExternKind, ItemKind, OwnKind, PatKind, StmtKind, TestKind,
+    ExprId, ExprKind, ExternKind, ItemKind, PatKind, StmtKind, TestKind,
 };
 use noev_syntax::{Span, TokenKind};
 
@@ -48,12 +48,17 @@ impl Document {
 
     /// Context-aware completions (member `.`, path `::`, or in-scope items/locals/keywords).
     pub(super) fn completions(&self, offset: u32) -> Vec<CompletionItem> {
-        let local = offset.saturating_sub(self.base).min(self.text.len() as u32) as usize;
+        let mut local = offset.saturating_sub(self.base).min(self.text.len() as u32) as usize;
+        while local > 0 && !self.text.is_char_boundary(local) {
+            local -= 1;
+        }
         let before = &self.text[..local];
-        // Strip partial identifier currently being typed.
+        // Strip partial identifier currently being typed (UTF-8 safe).
         let prefix_start = before
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .map_or(0, |i| i + 1);
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let prefix = &before[prefix_start..];
         let head = before[..prefix_start].trim_end();
 
@@ -342,22 +347,48 @@ impl Document {
         })
     }
 
-    /// Finds every occurrence of the symbol at `offset` (definition + uses) across all loaded files.
-    pub(super) fn references(&self, offset: u32, include_decl: bool, uri: &Uri) -> Vec<Location> {
-        let target_span = match self.definition(offset) {
-            Some(s) => s,
-            None => match self.decl_span_at(offset) {
-                Some(s) => s,
-                None => return Vec::new(),
-            },
-        };
+    /// Resolves the canonical declaration identifier span for the symbol at `offset`.
+    pub(super) fn target_decl_span(&self, offset: u32) -> Option<Span> {
+        let raw = self.definition(offset).or_else(|| self.decl_span_at(offset))?;
+        self.normalize_ident_span(raw)
+    }
+
+    /// Shrinks a field/variant declaration span (e.g. `angle: Float` or `Some(T)`) to its
+    /// leading identifier token so references and renames never overwrite types or payloads.
+    fn normalize_ident_span(&self, span: Span) -> Option<Span> {
+        if span == Span::default() {
+            return None;
+        }
+        let text = self.span_text(span);
+        let ident_len = text
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if ident_len == 0 {
+            return None;
+        }
+        Some(Span::new(span.start, span.start + ident_len as u32))
+    }
+
+    /// Finds every occurrence in this document of the symbol declared at `target_span`.
+    pub(super) fn references_to(
+        &self,
+        target_span: Span,
+        target_name: &str,
+        include_decl: bool,
+        uri: &Uri,
+    ) -> Vec<Location> {
         let mut spans: Vec<Span> = Vec::new();
-        if include_decl && target_span != Span::default() {
+        if include_decl && target_span != Span::default() && self.in_file(target_span) {
             spans.push(target_span);
         }
-        // Walk every identifier token in this document and check if its definition matches `target_span`.
+        // Walk every identifier token in this document whose name matches `target_name`
+        // and whose resolved declaration normalizes to `target_span`.
         for tok in &self.tokens {
             if tok.kind != TokenKind::Ident {
+                continue;
+            }
+            if self.span_text(tok.span) != target_name {
                 continue;
             }
             if tok.span == target_span {
@@ -366,7 +397,11 @@ impl Document {
                 }
                 continue;
             }
-            if self.definition(tok.span.start) == Some(target_span) {
+            if self
+                .definition(tok.span.start)
+                .and_then(|s| self.normalize_ident_span(s))
+                == Some(target_span)
+            {
                 spans.push(tok.span);
             }
         }
@@ -376,6 +411,21 @@ impl Document {
             .into_iter()
             .filter_map(|s| self.location(s, uri))
             .collect()
+    }
+
+    /// Finds every occurrence of the symbol at `offset` (definition + uses) in this document.
+    pub(super) fn references(&self, offset: u32, include_decl: bool, uri: &Uri) -> Vec<Location> {
+        let Some(target_span) = self.target_decl_span(offset) else {
+            return Vec::new();
+        };
+        let target_name = self.span_text(target_span).to_string();
+        let mut locs = self.references_to(target_span, &target_name, include_decl, uri);
+        if include_decl && !self.in_file(target_span)
+            && let Some(loc) = self.location(target_span, uri)
+        {
+            locs.push(loc);
+        }
+        locs
     }
 
     fn decl_span_at(&self, offset: u32) -> Option<Span> {
@@ -397,8 +447,9 @@ impl Document {
                         return Some(name_span);
                     }
                     for f in self.ast.list(fields) {
-                        if contains(f.span) {
-                            return Some(f.span);
+                        let id_span = self.normalize_ident_span(f.span).unwrap_or(f.span);
+                        if contains(id_span) {
+                            return Some(id_span);
                         }
                     }
                 }
@@ -407,8 +458,9 @@ impl Document {
                         return Some(name_span);
                     }
                     for v in self.ast.list(variants) {
-                        if contains(v.span) {
-                            return Some(v.span);
+                        let id_span = self.normalize_ident_span(v.span).unwrap_or(v.span);
+                        if contains(id_span) {
+                            return Some(id_span);
                         }
                     }
                 }
@@ -423,25 +475,6 @@ impl Document {
             }
         }
         None
-    }
-
-    /// Renames the symbol at `offset` to `new_name`.
-    pub(super) fn rename(&self, offset: u32, new_name: &str, uri: &Uri) -> Option<WorkspaceEdit> {
-        let locs = self.references(offset, true, uri);
-        if locs.is_empty() {
-            return None;
-        }
-        let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
-        for loc in locs {
-            changes.entry(loc.uri).or_default().push(TextEdit {
-                range: loc.range,
-                new_text: new_name.to_string(),
-            });
-        }
-        Some(WorkspaceEdit {
-            changes: Some(changes),
-            ..WorkspaceEdit::default()
-        })
     }
 
     /// Quick-fix code actions for diagnostics intersecting `range`.
@@ -476,12 +509,31 @@ impl Document {
                 }
                 Some("N003") => {
                     // Extract variable name from message (typically `` `q` ... ``).
-                    if let Some(name) = extract_backtick_name(&d.message) {
+                    if let Some(name) = extract_backtick_name(&d.message)
+                        && is_valid_ident(name)
+                    {
                         let line = dr.start.line;
                         let line_start = Position::new(line, 0);
+                        let indent: String = self
+                            .lines
+                            .get(line as usize)
+                            .and_then(|&start| self.text.get(start as usize..))
+                            .map(|s| {
+                                s.chars()
+                                    .take_while(|&c| c == ' ' || c == '\t')
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| "    ".into());
+                        let body_indent = format!("{indent}    ");
                         for (title, stmt) in [
-                            (format!("Measure `{name}`"), format!("    let _ = mv {name}.measure()\n")),
-                            (format!("Discard `{name}`"), format!("    mv {name}.discard()\n")),
+                            (
+                                format!("Measure `{name}`"),
+                                format!("{body_indent}let _ = mv {name}.measure()\n"),
+                            ),
+                            (
+                                format!("Discard `{name}`"),
+                                format!("{body_indent}mv {name}.discard()\n"),
+                            ),
                         ] {
                             let mut changes = HashMap::new();
                             changes.insert(
@@ -591,12 +643,12 @@ impl Document {
             }
             let expr = self.ast.expr(expr_id);
             if !self.in_file(expr.span)
-                || matches!(
+                || !matches!(
                     expr.kind,
-                    ExprKind::Own {
-                        kind: OwnKind::Ref | OwnKind::Mut | OwnKind::Mv,
-                        ..
-                    }
+                    ExprKind::Name(_)
+                        | ExprKind::Field { .. }
+                        | ExprKind::TupleIndex { .. }
+                        | ExprKind::Index { .. }
                 )
             {
                 continue;
@@ -631,10 +683,12 @@ impl Document {
                     continue;
                 }
                 if rev_info.get(idx).is_some_and(|r| r.is_none()) {
-                    let s = (decl.span.start - self.base) as usize;
-                    let e = (decl.name_span.start - self.base) as usize;
-                    if let Some(rel) = self.text.get(s..e).and_then(|sub| sub.rfind("fn")) {
-                        let pos = self.position(self.base + (s + rel) as u32);
+                    if let Some(fn_tok) = self.tokens.iter().find(|t| {
+                        t.kind == TokenKind::Fn
+                            && t.span.start >= decl.span.start
+                            && t.span.end <= decl.name_span.start
+                    }) {
+                        let pos = self.position(fn_tok.span.start);
                         if in_range(pos) {
                             hints.push(InlayHint {
                                 position: pos,
@@ -767,6 +821,16 @@ impl Document {
         }
         out
     }
+}
+
+pub(super) fn is_valid_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name != "_"
+        && TokenKind::keyword(name.as_bytes()).is_none()
 }
 
 fn extract_backtick_name(msg: &str) -> Option<&str> {

@@ -150,5 +150,56 @@ fn semver_git_deps_lockfile_and_parallel_modules() {
     let stderr = String::from_utf8_lossy(&bad_out.stderr);
     assert!(stderr.contains("does not satisfy `2.0`"), "{stderr}");
 
+    // 4. Changing `tag` in noev.toml invalidates stale `noev.lock` pin.
+    fs::write(
+        lib_dir.join("noev.toml"),
+        "[package]\nname = \"qtools\"\nversion = \"1.4.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.nv"),
+        "pub fn magic() -> Int { 100 }\n",
+    )
+    .unwrap();
+    run_git(&["add", "."]);
+    run_git(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "v1.4.0"]);
+    run_git(&["tag", "v1.4.0"]);
+
+    fs::write(
+        app_dir.join("noev.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nqtools = {{ git = \"{}\", tag = \"v1.4.0\", version = \"1.2\" }}\n",
+            lib_dir.display()
+        ),
+    )
+    .unwrap();
+    let out2 = Command::new(env!("CARGO_BIN_EXE_noev"))
+        .env("NOEV_CACHE_DIR", &cache_dir)
+        .args(["run"])
+        .arg(&app_dir)
+        .output()
+        .unwrap();
+    assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "160");
+
+    // 5. Git URL / ref flag injection is rejected cleanly.
+    let inj_dir = tmp.join("inj_git");
+    fs::create_dir_all(inj_dir.join("src")).unwrap();
+    fs::write(
+        inj_dir.join("noev.toml"),
+        "[package]\nname = \"inj_git\"\nversion = \"0.1.0\"\n\n[dependencies]\nevil = { git = \"--upload-pack=touch /tmp/pwned\" }\n",
+    )
+    .unwrap();
+    fs::write(inj_dir.join("src/main.nv"), "fn main() {}\n").unwrap();
+    let inj_out = Command::new(env!("CARGO_BIN_EXE_noev"))
+        .env("NOEV_CACHE_DIR", &cache_dir)
+        .args(["check"])
+        .arg(&inj_dir)
+        .output()
+        .unwrap();
+    assert!(!inj_out.status.success());
+    let inj_err = String::from_utf8_lossy(&inj_out.stderr);
+    assert!(inj_err.contains("invalid git URL"), "{inj_err}");
+
     let _ = fs::remove_dir_all(&tmp);
 }

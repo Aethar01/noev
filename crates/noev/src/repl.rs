@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use noev_runtime::{Backend, Output};
 use noev_syntax::SourceMap;
+use noev_syntax::ast::{ItemKind, StmtKind};
 
 /// Runs the interactive Noev REPL over stdin/stdout.
 pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
     let interactive = std::io::IsTerminal::is_terminal(&stdin);
 
     if interactive {
@@ -24,6 +26,8 @@ pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
     let mut uses: Vec<String> = Vec::new();
     let mut items: Vec<String> = Vec::new();
     let mut stmts: Vec<String> = Vec::new();
+    let mut prev_out = String::new();
+    let mut prev_err = String::new();
 
     let mut lines = stdin.lock().lines();
     loop {
@@ -35,7 +39,6 @@ pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
             break;
         };
         let mut buf = raw;
-        // Multi-line accumulation while braces are unclosed.
         while brace_balance(&buf) > 0 {
             if interactive {
                 let _ = write!(stdout, "....> ");
@@ -66,6 +69,8 @@ pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
                 uses.clear();
                 items.clear();
                 stmts.clear();
+                prev_out.clear();
+                prev_err.clear();
                 let _ = writeln!(stdout, "Session cleared.");
                 continue;
             }
@@ -84,13 +89,13 @@ pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
             _ => {}
         }
 
-        // Classify input: `use` import, top-level item, statement, or expression.
+        // Classify input: `use` import, top-level item, persisted statement, or expression.
         if trimmed.starts_with("use ") {
             uses.push(trimmed.to_string());
             let src = build_program(&uses, &items, &stmts, None);
             if let Err(err) = check_only(&src) {
                 uses.pop();
-                let _ = writeln!(io::stderr(), "{err}");
+                let _ = writeln!(stderr, "{err}");
             }
             continue;
         }
@@ -100,63 +105,95 @@ pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
             let src = build_program(&uses, &items, &stmts, None);
             if let Err(err) = check_only(&src) {
                 items.pop();
-                let _ = writeln!(io::stderr(), "{err}");
+                let _ = writeln!(stderr, "{err}");
             }
             continue;
         }
 
-        if looks_like_stmt(trimmed) {
+        if should_persist_stmt(trimmed) {
             let mut next_stmts = stmts.clone();
             next_stmts.push(trimmed.to_string());
             let src = build_program(&uses, &items, &next_stmts, None);
             match eval_program(&src, seed, backend_spec) {
-                Ok(out) => {
-                    stmts = next_stmts;
-                    // Only print newly produced output for print-bearing statements.
-                    let prev_src = build_program(&uses, &items, &stmts[..stmts.len() - 1], None);
-                    let prev_out = eval_program(&prev_src, seed, backend_spec).unwrap_or_default();
-                    let delta = out.strip_prefix(&prev_out).unwrap_or(&out);
-                    if !delta.is_empty() {
-                        let _ = write!(stdout, "{delta}");
+                Ok((out, err_out)) => {
+                    let delta_out = out.strip_prefix(&prev_out).unwrap_or(&out);
+                    let delta_err = err_out.strip_prefix(&prev_err).unwrap_or(&err_out);
+                    if !delta_out.is_empty() {
+                        let _ = write!(stdout, "{delta_out}");
                         let _ = stdout.flush();
                     }
+                    if !delta_err.is_empty() {
+                        let _ = write!(stderr, "{delta_err}");
+                        let _ = stderr.flush();
+                    }
+                    stmts = next_stmts;
+                    prev_out = out;
+                    prev_err = err_out;
                 }
                 Err(err) => {
-                    let _ = writeln!(io::stderr(), "{err}");
+                    let _ = writeln!(stderr, "{err}");
                 }
             }
             continue;
         }
 
-        // Otherwise try evaluating as a printable value expression first; if that fails
-        // (e.g., it evaluates to `()`), fall back to running it as a statement.
-        let expr_probe = format!("let __repl_val = {{\n{trimmed}\n}}\nprint(__repl_val)");
-        let src_expr = build_program(&uses, &items, &stmts, Some(&expr_probe));
-        let prev_src = build_program(&uses, &items, &stmts, None);
-        match eval_program(&src_expr, seed, backend_spec) {
-            Ok(out) => {
-                let prev_out = eval_program(&prev_src, seed, backend_spec).unwrap_or_default();
-                let delta = out.strip_prefix(&prev_out).unwrap_or(&out);
-                let _ = write!(stdout, "{delta}");
-                let _ = stdout.flush();
-            }
-            Err(expr_err) => {
-                // Retry as a statement (e.g., `print(...)` or void function call).
-                let src_stmt = build_program(&uses, &items, &stmts, Some(trimmed));
-                match eval_program(&src_stmt, seed, backend_spec) {
-                    Ok(out) => {
-                        let prev_out =
-                            eval_program(&prev_src, seed, backend_spec).unwrap_or_default();
-                        let delta = out.strip_prefix(&prev_out).unwrap_or(&out);
-                        if !delta.is_empty() {
-                            let _ = write!(stdout, "{delta}");
-                            let _ = stdout.flush();
-                        }
+        // Evaluate as a value expression if it produces a non-`()` value; otherwise run as a
+        // statement (persisting mutating void calls like `v.push(1)` or `q.h()`, but not `print`).
+        let probe_src = build_program(
+            &uses,
+            &items,
+            &stmts,
+            Some(&format!("let __repl_val = {{\n{trimmed}\n}}")),
+        );
+        let is_unit = probe_value_is_unit(&probe_src);
+        if is_unit == Some(false) {
+            let expr_probe = format!("let __repl_val = {{\n{trimmed}\n}}\nprint(__repl_val)");
+            let src_expr = build_program(&uses, &items, &stmts, Some(&expr_probe));
+            match eval_program(&src_expr, seed, backend_spec) {
+                Ok((out, err_out)) => {
+                    let delta_out = out.strip_prefix(&prev_out).unwrap_or(&out);
+                    let delta_err = err_out.strip_prefix(&prev_err).unwrap_or(&err_out);
+                    if !delta_out.is_empty() {
+                        let _ = write!(stdout, "{delta_out}");
+                        let _ = stdout.flush();
                     }
-                    Err(_) => {
-                        let _ = writeln!(io::stderr(), "{expr_err}");
+                    if !delta_err.is_empty() {
+                        let _ = write!(stderr, "{delta_err}");
+                        let _ = stderr.flush();
                     }
+                    continue;
                 }
+                Err(err) => {
+                    let _ = writeln!(stderr, "{err}");
+                    continue;
+                }
+            }
+        }
+
+        // Void expression or statement (e.g. `print(...)`, `v.push(1)`, `q.h()`, `for ...`).
+        let src_stmt = build_program(&uses, &items, &stmts, Some(trimmed));
+        match eval_program(&src_stmt, seed, backend_spec) {
+            Ok((out, err_out)) => {
+                let delta_out = out.strip_prefix(&prev_out).unwrap_or(&out);
+                let delta_err = err_out.strip_prefix(&prev_err).unwrap_or(&err_out);
+                if !delta_out.is_empty() {
+                    let _ = write!(stdout, "{delta_out}");
+                    let _ = stdout.flush();
+                }
+                if !delta_err.is_empty() {
+                    let _ = write!(stderr, "{delta_err}");
+                    let _ = stderr.flush();
+                }
+                // Persist void statements that don't print, so mutations (`v.push(1)`, `q.h()`,
+                // `ctrl a { b.x() }`, loops) carry over to later lines.
+                if delta_out.is_empty() && delta_err.is_empty() {
+                    stmts.push(trimmed.to_string());
+                    prev_out = out;
+                    prev_err = err_out;
+                }
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "{err}");
             }
         }
     }
@@ -165,26 +202,55 @@ pub fn run(seed: Option<u64>, backend_spec: Option<&str>) -> ExitCode {
 }
 
 fn brace_balance(s: &str) -> i32 {
+    let bytes = s.as_bytes();
     let mut bal = 0i32;
+    let mut i = 0usize;
     let mut in_str = false;
     let mut escape = false;
-    for ch in s.chars() {
-        if in_str {
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_str = false;
+    let mut block_comment = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if block_comment > 0 {
+            if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
+                block_comment += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && b == b'*' && bytes[i + 1] == b'/' {
+                block_comment -= 1;
+                i += 2;
+            } else {
+                i += 1;
             }
             continue;
         }
-        match ch {
-            '"' => in_str = true,
-            '{' => bal += 1,
-            '}' => bal -= 1,
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
+            block_comment = 1;
+            i += 2;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => bal += 1,
+            b'}' => bal -= 1,
             _ => {}
         }
+        i += 1;
     }
     bal
 }
@@ -214,8 +280,57 @@ fn looks_like_item(s: &str) -> bool {
     prefixes.iter().any(|p| s.starts_with(p))
 }
 
-fn looks_like_stmt(s: &str) -> bool {
-    s.starts_with("let ") || s.starts_with("assert ")
+/// Returns true for `let`, assignments (`x = 2`, `x += 1`), and `assert` statements that
+/// should be persisted in the REPL session history.
+fn should_persist_stmt(s: &str) -> bool {
+    if s.starts_with("let ") || s.starts_with("assert ") {
+        return true;
+    }
+    let wrapped = format!("fn main() {{\n{s}\n}}\n");
+    let parsed = noev_syntax::parse(&wrapped);
+    if !parsed.diagnostics.is_empty() {
+        return false;
+    }
+    for item in parsed.ast.all_items() {
+        if let ItemKind::Fn(f) = item.kind
+            && let Some(body) = parsed.ast.function(f).body
+        {
+            let stmts = parsed.ast.list(parsed.ast.block(body).stmts);
+            if stmts.len() == 1 {
+                return matches!(
+                    parsed.ast.stmt(stmts[0]).kind,
+                    StmtKind::Let { .. } | StmtKind::Assign { .. } | StmtKind::Assert { .. }
+                );
+            }
+        }
+    }
+    false
+}
+
+/// Checks whether the trailing `let __repl_val = { ... }` binding has type `()`.
+/// Returns `Some(true)` if `()`, `Some(false)` if printable non-`()`, `None` if it failed to typecheck.
+fn probe_value_is_unit(source: &str) -> Option<bool> {
+    let parsed = noev_syntax::parse(source);
+    if parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == noev_syntax::Severity::Error)
+    {
+        return None;
+    }
+    let (typed, type_diags) = noev_sema::check(&parsed.ast);
+    if type_diags
+        .iter()
+        .any(|d| d.severity == noev_syntax::Severity::Error)
+    {
+        return None;
+    }
+    let val_local = typed
+        .locals
+        .iter()
+        .rev()
+        .find(|l| parsed.ast.name(l.name) == "__repl_val")?;
+    Some(val_local.ty == noev_sema::Ty::UNIT)
 }
 
 fn build_program(uses: &[String], items: &[String], stmts: &[String], tail: Option<&str>) -> String {
@@ -296,18 +411,27 @@ fn check_only(source: &str) -> Result<(), String> {
     compile_source(source).map(|_| ())
 }
 
-fn eval_program(source: &str, seed: Option<u64>, backend_spec: Option<&str>) -> Result<String, String> {
+fn eval_program(
+    source: &str,
+    seed: Option<u64>,
+    backend_spec: Option<&str>,
+) -> Result<(String, String), String> {
     let program = compile_source(source)?;
-    let buf = Arc::new(Mutex::new(Vec::new()));
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
     let output = Output {
-        stdout: Box::new(SharedBuf(Arc::clone(&buf))),
-        stderr: Box::new(io::sink()),
+        stdout: Box::new(SharedBuf(Arc::clone(&out_buf))),
+        stderr: Box::new(SharedBuf(Arc::clone(&err_buf))),
     };
     let backend = make_repl_backend(backend_spec)?;
     noev_runtime::run_main(&program, &*backend, seed.unwrap_or(0), output)
         .map_err(|e| format!("runtime error: {}", e.message))?;
-    let bytes = buf.lock().unwrap().clone();
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let stdout_bytes = out_buf.lock().unwrap().clone();
+    let stderr_bytes = err_buf.lock().unwrap().clone();
+    Ok((
+        String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    ))
 }
 
 fn make_repl_backend(backend_spec: Option<&str>) -> Result<Box<dyn Backend>, String> {

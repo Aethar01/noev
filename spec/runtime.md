@@ -332,5 +332,6 @@ runs are circuits.
 ## 8. Debug information
 
 Passing `-g` / `--debug` to `noev build` emits DWARF debug metadata (`!DICompileUnit`,
-`!DIFile`, `!DISubprogram` in LLVM IR and source locations in Cranelift) so compiled
-binaries and object files carry function and source-location debug info for native debuggers.
+`!DIFile`, `!DISubprogram`, and per-instruction `!DILocation` in LLVM IR, producing DWARF
+`.debug_info` and `.debug_line` sections with `--codegen=llvm`) and IR `SourceLoc`
+annotations in Cranelift.

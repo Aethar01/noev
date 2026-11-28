@@ -178,7 +178,8 @@ fn repl_evaluates_bindings_functions_and_expressions() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, "fn double(x: Int) -> Int {{ x * 2 }}").unwrap();
-        writeln!(stdin, "let a = 21").unwrap();
+        writeln!(stdin, "let mut a = 20").unwrap();
+        writeln!(stdin, "a += 1").unwrap();
         writeln!(stdin, "double(a)").unwrap();
         writeln!(stdin, ":quit").unwrap();
     }
@@ -194,9 +195,13 @@ fn debug_flag_emits_dwarf_metadata_and_builds() {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let file = tmp.join("dbg.nv");
-    std::fs::write(&file, "fn main() {\n    print(123)\n}\n").unwrap();
+    std::fs::write(
+        &file,
+        "fn helper(x: Int) -> Int {\n    x + 1\n}\n\nfn main() {\n    print(helper(122))\n}\n",
+    )
+    .unwrap();
 
-    // LLVM IR with -g contains DWARF compile unit and subprogram metadata.
+    // LLVM IR with -g contains real DIFile, DISubprogram, and per-instruction DILocation.
     let ir = noev()
         .args(["build", "--emit=llvm-ir", "-g"])
         .arg(&file)
@@ -205,7 +210,38 @@ fn debug_flag_emits_dwarf_metadata_and_builds() {
     assert!(ir.status.success(), "{}", String::from_utf8_lossy(&ir.stderr));
     let ir_text = String::from_utf8(ir.stdout).unwrap();
     assert!(ir_text.contains("!DICompileUnit"), "{ir_text}");
+    assert!(ir_text.contains("!DIFile(filename: \"dbg.nv\""), "{ir_text}");
     assert!(ir_text.contains("!DISubprogram"), "{ir_text}");
+    assert!(ir_text.contains("!DILocation("), "{ir_text}");
+    assert!(ir_text.contains(", !dbg !"), "{ir_text}");
+
+    // Multi-function LLVM object file with -g emits actual DWARF sections with zero warnings.
+    let obj = tmp.join("dbg.o");
+    let obj_out = noev()
+        .args(["build", "-g", "--codegen=llvm", "--emit=object", "-o"])
+        .arg(&obj)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        obj_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&obj_out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&obj_out.stderr);
+    assert!(
+        !stderr.contains("ignoring invalid debug info") && !stderr.contains("!dbg"),
+        "unexpected LLVM debug warning: {stderr}"
+    );
+    let obj_bytes = std::fs::read(&obj).unwrap();
+    assert!(
+        obj_bytes.windows(b".debug_info".len()).any(|w| w == b".debug_info"),
+        "expected .debug_info section in emitted LLVM object"
+    );
+    assert!(
+        obj_bytes.windows(b".debug_line".len()).any(|w| w == b".debug_line"),
+        "expected .debug_line section in emitted LLVM object"
+    );
 
     // Native Cranelift binary with -g builds and runs cleanly.
     let bin = tmp.join("dbg_bin");

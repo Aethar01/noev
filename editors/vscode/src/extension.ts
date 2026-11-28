@@ -6,8 +6,22 @@ import {
 } from "vscode-languageclient/node";
 
 let client: LanguageClient | undefined;
+let watcher: vscode.FileSystemWatcher | undefined;
 
-async function startClient(context: vscode.ExtensionContext): Promise<void> {
+async function stopClient(): Promise<void> {
+  if (client) {
+    const active = client;
+    client = undefined;
+    await active.stop();
+  }
+  if (watcher) {
+    watcher.dispose();
+    watcher = undefined;
+  }
+}
+
+async function startClient(): Promise<void> {
+  await stopClient();
   const config = vscode.workspace.getConfiguration("noev");
   const serverPath = config.get<string>("serverPath", "noev");
 
@@ -16,57 +30,45 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
     args: ["lsp"],
   };
 
+  watcher = vscode.workspace.createFileSystemWatcher("**/*.nv");
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "noev" }],
     synchronize: {
-      fileEvents: vscode.workspace.createFileSystemWatcher("**/*.nv"),
+      fileEvents: watcher,
     },
   };
 
-  client = new LanguageClient(
+  const next = new LanguageClient(
     "noev",
     "Noev Language Server",
     serverOptions,
     clientOptions
   );
-  await client.start();
-  context.subscriptions.push({
-    dispose: () => {
-      void client?.stop();
-    },
-  });
+  client = next;
+  await next.start();
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  await startClient(context);
-
   context.subscriptions.push(
+    {
+      dispose: () => {
+        void stopClient();
+      },
+    },
     vscode.commands.registerCommand("noev.restartServer", async () => {
-      if (client) {
-        await client.stop();
-        client = undefined;
-      }
-      await startClient(context);
+      await startClient();
       vscode.window.showInformationMessage("Noev language server restarted.");
-    })
-  );
-
-  context.subscriptions.push(
+    }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration("noev.serverPath")) {
-        if (client) {
-          await client.stop();
-          client = undefined;
-        }
-        await startClient(context);
+        await startClient();
       }
     })
   );
+
+  await startClient();
 }
 
 export async function deactivate(): Promise<void> {
-  if (client) {
-    await client.stop();
-    client = undefined;
-  }
+  await stopClient();
 }

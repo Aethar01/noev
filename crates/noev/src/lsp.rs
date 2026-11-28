@@ -257,18 +257,40 @@ impl Server<'_> {
                     let uri = p.text_document_position.text_document.uri;
                     let (_, doc) = self.documents.get(uri.as_str())?;
                     let offset = doc.offset(p.text_document_position.position)?;
-                    let locs = doc.references(offset, p.context.include_declaration, &uri);
+                    let locs = self.collect_references(
+                        doc,
+                        &uri,
+                        offset,
+                        p.context.include_declaration,
+                    );
                     serde_json::to_value(locs).ok()
                 })
             }
             Rename::METHOD => {
                 let params = serde_json::from_value::<lsp_types::RenameParams>(request.params).ok();
                 params.and_then(|p| {
+                    if !features::is_valid_ident(&p.new_name) {
+                        return None;
+                    }
                     let uri = p.text_document_position.text_document.uri;
                     let (_, doc) = self.documents.get(uri.as_str())?;
                     let offset = doc.offset(p.text_document_position.position)?;
-                    let edit = doc.rename(offset, &p.new_name, &uri)?;
-                    serde_json::to_value(edit).ok()
+                    let locs = self.collect_references(doc, &uri, offset, true);
+                    if locs.is_empty() {
+                        return None;
+                    }
+                    let mut changes: HashMap<Uri, Vec<lsp_types::TextEdit>> = HashMap::new();
+                    for loc in locs {
+                        changes.entry(loc.uri).or_default().push(lsp_types::TextEdit {
+                            range: loc.range,
+                            new_text: p.new_name.clone(),
+                        });
+                    }
+                    serde_json::to_value(lsp_types::WorkspaceEdit {
+                        changes: Some(changes),
+                        ..lsp_types::WorkspaceEdit::default()
+                    })
+                    .ok()
                 })
             }
             CodeActionRequest::METHOD => {
@@ -343,6 +365,57 @@ impl Server<'_> {
         let (_, doc) = self.documents.get(uri.as_str())?;
         let offset = doc.offset(params.position)?;
         answer(doc, offset, &uri)
+    }
+
+    /// Collects references across `doc` and any other open documents in the same package.
+    fn collect_references(
+        &self,
+        doc: &Document,
+        uri: &Uri,
+        offset: u32,
+        include_decl: bool,
+    ) -> Vec<Location> {
+        let Some(target_span) = doc.target_decl_span(offset) else {
+            return Vec::new();
+        };
+        let target_name = doc.span_text(target_span).to_string();
+        let target_file = doc.sources.lookup(target_span.start).name.clone();
+        let target_rel_start = target_span.start - doc.sources.lookup(target_span.start).start;
+        let target_rel_end = target_span.end - doc.sources.lookup(target_span.start).start;
+
+        let mut locs = doc.references(offset, include_decl, uri);
+        if let Some(pkg) = &doc.package {
+            for (other_key, (other_uri, other_doc)) in &self.documents {
+                if other_key == uri.as_str() || other_doc.package.as_ref() != Some(pkg) {
+                    continue;
+                }
+                // Find the same target span in `other_doc`'s SourceMap.
+                if let Some(file) = other_doc
+                    .sources
+                    .files()
+                    .iter()
+                    .find(|f| f.name == target_file)
+                {
+                    let other_target =
+                        Span::new(file.start + target_rel_start, file.start + target_rel_end);
+                    locs.extend(other_doc.references_to(
+                        other_target,
+                        &target_name,
+                        include_decl,
+                        other_uri,
+                    ));
+                }
+            }
+        }
+        locs.sort_by(|a, b| {
+            a.uri
+                .as_str()
+                .cmp(b.uri.as_str())
+                .then(a.range.start.line.cmp(&b.range.start.line))
+                .then(a.range.start.character.cmp(&b.range.start.character))
+        });
+        locs.dedup();
+        locs
     }
 
     fn respond(&self, response: Response) {
@@ -488,7 +561,8 @@ impl Document {
             .lines
             .get(position.line as usize + 1)
             .map_or(self.text.len(), |&e| e as usize);
-        let line = &self.text[start..end];
+        let raw_line = &self.text[start..end];
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         let mut units = 0;
         for (i, c) in line.char_indices() {
             if units >= position.character as usize {
@@ -500,7 +574,7 @@ impl Document {
                 c.len_utf16()
             };
         }
-        Some(self.base + end as u32)
+        Some(self.base + (start + line.len()) as u32)
     }
 
     // Diagnostics
@@ -1168,7 +1242,9 @@ impl Document {
 
     /// Whether `span` is in this document's file.
     fn in_file(&self, span: Span) -> bool {
-        self.base <= span.start && span.start <= self.base + self.text.len() as u32
+        span != Span::default()
+            && self.base <= span.start
+            && span.end <= self.base + self.text.len() as u32
     }
 
     /// Where `span` is, in its own file: this document, or another file of the package.

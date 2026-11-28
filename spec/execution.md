@@ -257,8 +257,9 @@ not circuits.
 
 ## 9. Open questions
 
-- **More on `Distribution`**: iterating over outcomes, marginals, and combining
-  distributions, once Noev has iteration and generics.
+- **More on `Distribution`**: marginals and higher-level statistical helpers (iterating over
+  outcomes via `.outcomes()` and merging distributions via `.combine()` are specified in
+  [std.md](std.md) §2).
 - **Measurement results in `while` conditions**: allowed by the rule, but a loop that runs
   until a measurement succeeds has no bound on its length. Simulators handle it; hardware
   targets may need a bound.

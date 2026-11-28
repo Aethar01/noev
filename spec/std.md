@@ -306,8 +306,8 @@ Standard quantum traits and generic reversible building blocks:
   - `rev fn qft<const N: Int>(r: mut [Qubit; N])` — in-place Quantum Fourier Transform (without final bit-reversal swap).
   - `rev fn iqft<const N: Int>(r: mut [Qubit; N])` — inverse QFT (`adj qft`).
 - **Grover search:**
-  - `rev fn phase_oracle<const N: Int>(r: mut [Qubit; N], target: [Bit; N])` — flips the phase of basis state `target` using an uncomputed $|-\rangle$ ancilla.
-  - `rev fn grover_diffuse<const N: Int>(r: mut [Qubit; N])` — Grover diffusion operator $2|s\rangle\langle s| - I$ using negative multi-control and an uncomputed $|-\rangle$ ancilla.
+  - `rev fn phase_oracle<const N: Int>(r: mut [Qubit; N], target: [Bit; N])` — flips the phase of basis state `target` using an uncomputed scratch ladder (for $N \ge 3$) and a controlled-$Z$ on the last qubit.
+  - `rev fn grover_diffuse<const N: Int>(r: mut [Qubit; N])` — Grover diffusion operator $2|s\rangle\langle s| - I$ using an uncomputed scratch ladder (for $N \ge 3$) and a controlled-$Z$.
   - `grover_search<const N: Int, O: Oracle<N>>(oracle: ref O, iterations: Int) -> [Bit; N]` — prepares $|+\rangle^{\otimes N}$, applies `oracle.apply` and `grover_diffuse` `iterations` times, and measures.
 - **Quantum integer arithmetic:**
   - `struct QInt<const N: Int> { pub qubits: [Qubit; N] }` (big-endian unsigned $N$-bit register, `qubits[0]` = MSB): `QInt::zero() -> QInt<N>`, `QInt::from_int(value: Int) -> QInt<N>`, `rev fn add_const(mut self, k: Int)` (Draper QFT phase addition modulo $2^N$; `adj` subtracts), and `fn measure(mv self) -> Int`.
