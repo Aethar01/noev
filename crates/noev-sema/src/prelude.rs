@@ -46,6 +46,10 @@ pub enum Builtin {
     Dist(DistMethod),
     /// `amplitudes(r)`: a register's amplitudes, on a simulator (`spec/std.md` §2).
     Amplitudes,
+    /// `split::<K>(a)`: splits `[T; N]` into `([T; K], [T; N - K])` (`spec/ownership.md` §10).
+    Split,
+    /// `concat(a, b)` / `a.concat(b)`: joins `[T; N]` and `[T; M]` into `[T; N + M]`.
+    Concat,
     /// `print(…)` (`stderr: false`) or `eprint(…)` (`stderr: true`). Standard library.
     Print {
         /// Whether it writes to standard error.
@@ -326,6 +330,8 @@ impl Builtin {
             Builtin::Const(_) => "a constant",
             Builtin::Dist(_) => "a distribution method",
             Builtin::Amplitudes => "amplitudes",
+            Builtin::Split => "split",
+            Builtin::Concat => "concat",
             Builtin::Print { stderr: false } => "print",
             Builtin::Print { stderr: true } => "eprint",
             Builtin::Qasm => "qasm",

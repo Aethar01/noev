@@ -617,7 +617,8 @@ impl Program {
             | TyKind::Assoc { .. }
             | TyKind::SizedArray(..)
             | TyKind::Size(_)
-            | TyKind::SizeSum { .. } => "{parameter}".into(),
+            | TyKind::SizeSum { .. }
+            | TyKind::SizeOp { .. } => "{parameter}".into(),
         }
     }
 }

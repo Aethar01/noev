@@ -2839,6 +2839,82 @@ impl Builder<'_> {
                 let register = self.operand(first);
                 self.set(&dest, Rvalue::Amplitudes(register));
             }
+            Builtin::Split => {
+                let Some(first) = first else { return };
+                let ret_ty = self.ty(id);
+                let TyKind::Tuple(elems) = self.types.kind(ret_ty).clone() else {
+                    return;
+                };
+                let (TyKind::Array(elem_ty, k), TyKind::Array(_, rem)) = (
+                    self.types.kind(elems[0]).clone(),
+                    self.types.kind(elems[1]).clone(),
+                ) else {
+                    return;
+                };
+                let arr = self.qubit_place(first);
+                let linear = self.types.linearity(elem_ty) != noev_sema::ty::Kind::Copyable;
+                let take = |idx: u64| {
+                    let p = arr.with(Proj::Index(Operand::Const(Const::Int(idx as i64))));
+                    if linear {
+                        Operand::Move(p)
+                    } else {
+                        Operand::Copy(p)
+                    }
+                };
+                let left_ops: Vec<Operand> = (0..k).map(&take).collect();
+                let right_ops: Vec<Operand> = (k..k + rem).map(&take).collect();
+                let left_tmp = self.temp(elems[0]);
+                self.assign(left_tmp.clone(), Rvalue::Aggregate(left_ops));
+                let right_tmp = self.temp(elems[1]);
+                self.assign(right_tmp.clone(), Rvalue::Aggregate(right_ops));
+                let tuple = Rvalue::Aggregate(vec![
+                    if linear {
+                        Operand::Move(left_tmp)
+                    } else {
+                        Operand::Copy(left_tmp)
+                    },
+                    if linear {
+                        Operand::Move(right_tmp)
+                    } else {
+                        Operand::Copy(right_tmp)
+                    },
+                ]);
+                self.set(&dest, tuple);
+            }
+            Builtin::Concat => {
+                let (Some(first), Some(&second)) = (first, rest.first()) else {
+                    return;
+                };
+                let a_ty = self.ty(first);
+                let b_ty = self.ty(second);
+                let (TyKind::Array(elem_ty, na), TyKind::Array(_, nb)) = (
+                    self.types.kind(a_ty).clone(),
+                    self.types.kind(b_ty).clone(),
+                ) else {
+                    return;
+                };
+                let pa = self.qubit_place(first);
+                let pb = self.qubit_place(second);
+                let linear = self.types.linearity(elem_ty) != noev_sema::ty::Kind::Copyable;
+                let mut ops = Vec::with_capacity((na + nb) as usize);
+                for idx in 0..na {
+                    let p = pa.with(Proj::Index(Operand::Const(Const::Int(idx as i64))));
+                    ops.push(if linear {
+                        Operand::Move(p)
+                    } else {
+                        Operand::Copy(p)
+                    });
+                }
+                for idx in 0..nb {
+                    let p = pb.with(Proj::Index(Operand::Const(Const::Int(idx as i64))));
+                    ops.push(if linear {
+                        Operand::Move(p)
+                    } else {
+                        Operand::Copy(p)
+                    });
+                }
+                self.set(&dest, Rvalue::Aggregate(ops));
+            }
             Builtin::Measure | Builtin::MeasureReset => {
                 let Some(first) = first else { return };
                 let target = self.qubit_place(first);

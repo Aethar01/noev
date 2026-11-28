@@ -1,0 +1,61 @@
+// Const-size arithmetic (N - M, N * M, N / 2), while-condition bounds facts,
+// and reversible array split / concat.
+
+fn tail<const N: Int, const M: Int>(r: [Qubit; N]) -> [Qubit; N - M] {
+    let (head, rest) = split::<M>(mv r)
+    let _ = mv head.measure()
+    mv rest
+}
+
+fn half_x<const N: Int>(r: mut [Qubit; N / 2]) {
+    for i in 0..N / 2 {
+        r[i].x()
+    }
+}
+
+fn grid_x<const R: Int, const C: Int>(r: mut [Qubit; R * C]) {
+    for i in 0..R * C {
+        r[i].x()
+    }
+}
+
+fn while_x<const N: Int>(r: mut [Qubit; N]) {
+    let mut i = 0
+    while 0 <= i and i < N {
+        r[i].x()
+        i += 1
+    }
+}
+
+fn swap_halves<const N: Int, const K: Int>(r: [Qubit; N]) -> [Qubit; N] {
+    assert K <= N
+    let (lo, hi) = split::<K>(mv r)
+    mv hi.concat(mv lo)
+}
+
+fn main() {
+    let r = |0101>
+    let t: [Qubit; 2] = tail::<4, 2>(mv r)
+    print(mv t.measure())
+
+    let mut h = |000>
+    half_x::<6>(mut h)
+    print(mv h.measure())
+
+    let mut g = |000000>
+    grid_x::<2, 3>(mut g)
+    print(mv g.measure())
+
+    let mut w = |0000>
+    while_x(mut w)
+    print(mv w.measure())
+
+    let s = |1100>
+    let swapped = swap_halves::<4, 2>(mv s)
+    print(mv swapped.measure())
+
+    let nums = [10, 20, 30, 40, 50]
+    let (a, b) = split::<2>(nums)
+    let c = concat(b, a)
+    print(c)
+}

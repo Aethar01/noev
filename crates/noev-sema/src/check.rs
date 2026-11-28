@@ -2558,16 +2558,18 @@ impl<'a> Checker<'a> {
                 rhs,
             } => {
                 let (a, b) = (self.size_expr(lhs)?, self.size_expr(rhs)?);
-                let fixed = |t: Ty| match *self.t.types.kind(t) {
-                    TyKind::Size(k) => Some(k),
-                    _ => None,
-                };
-                match (fixed(a), fixed(b)) {
-                    (Some(k), _) => self.t.types.size_scale(k, b),
-                    (_, Some(k)) => self.t.types.size_scale(k, a),
-                    _ => {
-                        self.error(expr.span, "sizes can only be multiplied by a number")
-                            .help = Some("write `2 * N`, not `N * M`".into());
+                self.t.types.size_mul(a, b)
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Div,
+                lhs,
+                rhs,
+            } => {
+                let (a, b) = (self.size_expr(lhs)?, self.size_expr(rhs)?);
+                match self.t.types.size_div(a, b) {
+                    Ok(size) => Some(size),
+                    Err(msg) => {
+                        self.error(expr.span, msg);
                         return None;
                     }
                 }
@@ -2579,16 +2581,8 @@ impl<'a> Checker<'a> {
             } => {
                 let (a, b) = (self.size_expr(lhs)?, self.size_expr(rhs)?);
                 match self.t.types.size_sub(a, b) {
-                    Ok(size) => Some(size),
-                    Err(true) => {
-                        self.error(
-                            expr.span,
-                            "a size can only subtract a number, or sizes it adds",
-                        )
-                        .help = Some("such as `N - 1` or `N + M - M`, not `N - M`".into());
-                        return None;
-                    }
-                    Err(false) => {
+                    Some(size) => Some(size),
+                    None => {
                         self.error(expr.span, "this size is negative");
                         return None;
                     }
@@ -2597,9 +2591,9 @@ impl<'a> Checker<'a> {
             _ => {
                 self.error(
                     expr.span,
-                    "the length of an array must be a number, a size parameter, or a sum of them",
+                    "the length of an array must be a number, a size parameter, or an arithmetic expression on them",
                 )
-                .help = Some("such as `4`, `N`, `N + 1` or `2 * N`".into());
+                .help = Some("such as `4`, `N`, `N + 1`, `N - M`, `N * M` or `N / 2`".into());
                 return None;
             }
         };
@@ -4248,6 +4242,40 @@ impl<'a> Checker<'a> {
             | (TyKind::Vec(w), TyKind::Vec(f)) => self.bind_param(w, f),
             (TyKind::SizeSum { .. }, _) => self.bind_size(want, found),
             (
+                TyKind::SizeOp {
+                    mul: a,
+                    lhs: la,
+                    rhs: ra,
+                },
+                TyKind::SizeOp {
+                    mul: b,
+                    lhs: lb,
+                    rhs: rb,
+                },
+            ) if a == b => self.bind_param(la, lb) && self.bind_param(ra, rb),
+            (
+                TyKind::SizeOp {
+                    mul: true,
+                    lhs,
+                    rhs,
+                },
+                TyKind::Size(n),
+            ) => {
+                let lhs = self.known(lhs);
+                let rhs = self.known(rhs);
+                match (self.t.types.kind(lhs), self.t.types.kind(rhs)) {
+                    (&TyKind::Size(k), _) if k > 0 && n % k == 0 => {
+                        let q = self.t.types.intern(TyKind::Size(n / k));
+                        self.bind_param(rhs, q)
+                    }
+                    (_, &TyKind::Size(k)) if k > 0 && n % k == 0 => {
+                        let q = self.t.types.intern(TyKind::Size(n / k));
+                        self.bind_param(lhs, q)
+                    }
+                    _ => false,
+                }
+            }
+            (
                 TyKind::Ref {
                     mutable: a,
                     inner: w,
@@ -4293,27 +4321,28 @@ impl<'a> Checker<'a> {
             return false;
         };
         // What is left of `found` once the constant and the known terms are taken away must
-        // be `k` times the unknown parameter.
-        let Some(mut constant) = d.checked_sub(c).filter(|&c| c >= 0) else {
+        // be `k` times the unknown parameter: `c + k*param + known = d + rest`.
+        let Some(mut constant) = d.checked_sub(c) else {
             return false;
         };
         for (p, j) in known {
-            let Some(at) = rest.iter().position(|&(q, _)| q == p) else {
-                return false;
-            };
-            let Some(left) = rest[at].1.checked_sub(j) else {
-                return false;
-            };
-            rest[at].1 = left;
+            if let Some(at) = rest.iter().position(|&(q, _)| q == p) {
+                let Some(left) = rest[at].1.checked_sub(j) else {
+                    return false;
+                };
+                rest[at].1 = left;
+            } else {
+                let Some(neg) = j.checked_neg() else {
+                    return false;
+                };
+                rest.push((p, neg));
+            }
         }
         rest.retain(|&(_, j)| j != 0);
-        let Ok(k_signed) = i64::try_from(k) else {
-            return false;
-        };
-        if constant % k_signed != 0 || rest.iter().any(|&(_, j)| j % k != 0) {
+        if k == 0 || constant % k != 0 || rest.iter().any(|&(_, j)| j % k != 0) {
             return false;
         }
-        constant /= k_signed;
+        constant /= k;
         for term in &mut rest {
             term.1 /= k;
         }
@@ -5583,6 +5612,12 @@ impl<'a> Checker<'a> {
             self.error(callee_expr.span, message).help = Some(help);
             return self.skip_args(args);
         }
+        if text == "split" {
+            return self.split_fn(id, callee, args, expect, span);
+        }
+        if text == "concat" {
+            return self.concat_fn(id, None, args, span);
+        }
         if let Some(ty) = self.builtin_call(id, &text, args, span) {
             return ty;
         }
@@ -6322,6 +6357,14 @@ impl<'a> Checker<'a> {
         let base = self.t.types.deref(receiver_ty);
         if self.t.types.is_wildcard(base) {
             return self.skip_args(args);
+        }
+        if self.name(method) == "concat"
+            && matches!(
+                self.t.types.kind(base),
+                TyKind::Array(..) | TyKind::SizedArray(..)
+            )
+        {
+            return self.concat_fn(id, Some((receiver, base)), args, span);
         }
         let Some((callee, sig)) = self.lookup_method(base, method, span) else {
             let message = format!("{} has no method `{}`", self.show(base), self.name(method));
@@ -7192,6 +7235,164 @@ impl<'a> Checker<'a> {
                 Some("a type of your own can measure with an `impl` of `Measure`".into());
         }
         Ty::ERROR
+    }
+
+    /// `split::<K>(a)`: splits `[T; N]` into `([T; K], [T; N - K])` (`spec/ownership.md` §10).
+    fn split_fn(
+        &mut self,
+        id: ExprId,
+        callee: ExprId,
+        args: &[ExprId],
+        expect: Expect,
+        span: Span,
+    ) -> Ty {
+        self.t.callees[id.index()] = Some(Callee::Builtin(Builtin::Split));
+        let [arg] = *args else {
+            self.error(span, "`split` takes 1 argument (an array)");
+            return self.skip_args(args);
+        };
+        let arr_ty = self.expr(arg, Expect::None);
+        let base = self.t.types.deref(arr_ty);
+        if self.t.types.is_wildcard(base) {
+            return Ty::ERROR;
+        }
+        if base != arr_ty && self.t.types.linearity(base) == Kind::Copyable {
+            self.coerce(arg, arr_ty, base);
+        }
+        let (elem, len) = match *self.t.types.kind(base) {
+            TyKind::Array(elem, n) => (elem, self.t.types.intern(TyKind::Size(n))),
+            TyKind::SizedArray(elem, len) => (elem, len),
+            _ => {
+                let message = format!("`split` takes an array, not {}", self.show(base));
+                self.error(self.ast.expr(arg).span, message);
+                return Ty::ERROR;
+            }
+        };
+        let given = self.ast.list(self.ast.path_args(callee)).to_vec();
+        let k = if !given.is_empty() {
+            if given.len() != 1 {
+                self.error(span, "`split` takes 1 size argument, as in `split::<2>(mv r)`");
+                return Ty::ERROR;
+            }
+            let size = self.resolve_type_arg(given[0]);
+            if !self.t.types.is_wildcard(size) && !self.t.types.is_size(size) {
+                self.error(
+                    span,
+                    "`split` expects a constant integer size, as in `split::<2>(mv r)`",
+                );
+                return Ty::ERROR;
+            }
+            size
+        } else if let Some(want) = expect.ty()
+            && let TyKind::Tuple(elems) = self.t.types.kind(self.t.types.deref(want)).clone()
+            && elems.len() == 2
+        {
+            match *self.t.types.kind(elems[0]) {
+                TyKind::Array(_, n) => self.t.types.intern(TyKind::Size(n)),
+                TyKind::SizedArray(_, k) => k,
+                _ => {
+                    self.error(span, "cannot tell where to split the array; write `split::<K>(…)`");
+                    return Ty::ERROR;
+                }
+            }
+        } else {
+            self.error(span, "cannot tell where to split the array; write `split::<K>(…)`");
+            return Ty::ERROR;
+        };
+        if self.t.types.is_wildcard(k) {
+            return Ty::ERROR;
+        }
+        let Some(rem) = self.t.types.size_sub(len, k) else {
+            let message = format!(
+                "cannot split an array of length {} at {}",
+                self.t.types.display(len, self.ast),
+                self.t.types.display(k, self.ast)
+            );
+            self.error(span, message);
+            return Ty::ERROR;
+        };
+        let left = self.t.types.sized_array(elem, k);
+        let right = self.t.types.sized_array(elem, rem);
+        self.t.types.intern(TyKind::Tuple(Box::new([left, right])))
+    }
+
+    /// `concat(a, b)` or `a.concat(b)`: joins `[T; N]` and `[T; M]` into `[T; N + M]`.
+    fn concat_fn(
+        &mut self,
+        id: ExprId,
+        receiver: Option<(ExprId, Ty)>,
+        args: &[ExprId],
+        span: Span,
+    ) -> Ty {
+        self.t.callees[id.index()] = Some(Callee::Builtin(Builtin::Concat));
+        let (a_expr, a_base, b_expr) = match receiver {
+            Some((recv, base)) => {
+                self.t.receivers[id.index()] = Some(OwnKind::Mv);
+                let [b] = *args else {
+                    self.error(span, "`concat` takes 1 argument (an array)");
+                    return self.skip_args(args);
+                };
+                (recv, base, b)
+            }
+            None => {
+                let [a, b] = *args else {
+                    self.error(span, "`concat` takes 2 arguments (two arrays)");
+                    return self.skip_args(args);
+                };
+                let at = self.expr(a, Expect::None);
+                let ab = self.t.types.deref(at);
+                if ab != at && self.t.types.linearity(ab) == Kind::Copyable {
+                    self.coerce(a, at, ab);
+                }
+                (a, ab, b)
+            }
+        };
+        if self.t.types.is_wildcard(a_base) {
+            self.expr(b_expr, Expect::None);
+            return Ty::ERROR;
+        }
+        let (elem_a, len_a) = match *self.t.types.kind(a_base) {
+            TyKind::Array(elem, n) => (elem, self.t.types.intern(TyKind::Size(n))),
+            TyKind::SizedArray(elem, len) => (elem, len),
+            _ => {
+                let message = format!("`concat` takes an array, not {}", self.show(a_base));
+                self.error(self.ast.expr(a_expr).span, message);
+                self.expr(b_expr, Expect::None);
+                return Ty::ERROR;
+            }
+        };
+        let b_ty = self.expr(b_expr, Expect::None);
+        let b_base = self.t.types.deref(b_ty);
+        if self.t.types.is_wildcard(b_base) {
+            return Ty::ERROR;
+        }
+        if b_base != b_ty && self.t.types.linearity(b_base) == Kind::Copyable {
+            self.coerce(b_expr, b_ty, b_base);
+        }
+        let (elem_b, len_b) = match *self.t.types.kind(b_base) {
+            TyKind::Array(elem, n) => (elem, self.t.types.intern(TyKind::Size(n))),
+            TyKind::SizedArray(elem, len) => (elem, len),
+            _ => {
+                let message = format!("`concat` takes an array, not {}", self.show(b_base));
+                self.error(self.ast.expr(b_expr).span, message);
+                return Ty::ERROR;
+            }
+        };
+        if elem_a != elem_b && !self.t.types.is_wildcard(elem_a) && !self.t.types.is_wildcard(elem_b)
+        {
+            let message = format!(
+                "cannot concatenate arrays of {} and {}",
+                self.show(elem_a),
+                self.show(elem_b)
+            );
+            self.error(span, message);
+            return Ty::ERROR;
+        }
+        let Some(total) = self.t.types.size_add(len_a, len_b) else {
+            self.error(span, "this array length is too large");
+            return Ty::ERROR;
+        };
+        self.t.types.sized_array(elem_a, total)
     }
 }
 

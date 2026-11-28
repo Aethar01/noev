@@ -377,15 +377,16 @@ struct Pair<T, U> {
   value (`for i in 0..N`), and `[|0>; N]` makes an array of that length. Indices into a
   qubit array of length `N` are proven against `N` ([ownership.md](ownership.md) §10), and
   a size parameter is never negative.
-- A size can be computed from size parameters and numbers with `+`, and `*` with a number
-  on one side: `[Qubit; N + 1]`, `[Bit; 2 * N]`, `[Int; N + M]`. As a type argument it goes in
-  braces, so its `+` is not read as part of a type: `Reg<{N + 1}>`. Sizes are compared after
-  normalising, so `1 + N` and `N + 1` are the same, as are `N + N` and `2 * N`.
-- A size can subtract a number, or sizes it adds: `[Qubit; N - 1]`, `N + M - M`, but not
-  `N - M`. Such a size must be at least 0: a signature that has one states it as a
-  requirement, which the function may assume and each call must prove from the sizes it
-  gives and what is known where it is, such as an `assert` (N024,
-  [ownership.md](ownership.md) §10).
+- A size expression can combine numbers, `const` items and size parameters with `+`, `-`,
+  `*` and `/`: `[Qubit; N + 1]`, `[Qubit; N - M]`, `[Qubit; N * M]`, `[Qubit; N / 2]`.
+  As a type argument a compound size expression goes in braces so operators are not read as
+  part of a type: `Reg<{N + 1}>`, `Grid<{R * C}>`. Sizes are compared after normalising, so
+  `1 + N` and `N + 1` are the same, `N + N` and `2 * N` are the same, `M * N` and `N * M`
+  are the same, and `(2 * N) / 2` simplifies to `N`.
+- Any size that subtracts (`[Qubit; N - 1]`, `[Qubit; N - M]`) must be at least 0: a
+  signature that has one states it as a requirement, which the function may assume and each
+  call must prove from the sizes it gives and what is known where it is, such as an `assert`
+  (N024, [ownership.md](ownership.md) §10). Dividing a size by `0` is a compile-time error.
 - A call infers a size parameter from a sum when it is the only one unknown: given
   `[Qubit; 5]` for `[Qubit; N + 1]`, `N` is 4; given `[Bit; 6]` for `[Bit; 2 * N]`, `N` is 3.
   When none fits (`[Bit; 5]` for `2 * N`), the types do not match.
@@ -613,8 +614,7 @@ there; a `rev` one cannot measure, so it keeps a run a circuit.)
 
 ### Not yet
 
-Arithmetic in sizes beyond `+`, `*` by a number and subtracting what is added (`N - M`,
-`N * M`, `N / 2`); `impl Trait` arguments;
+`impl Trait` arguments;
 closures; the quantum interfaces `Oracle`, `Ansatz` and `Observable` in the standard library.
 
 ## 7. Printing and formatting

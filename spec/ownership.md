@@ -550,10 +550,17 @@ fn h<const N: Int>(r: [Qubit; N]) {
 }
 ```
 
-### Later
+### `while`-condition facts and array splitting
 
-`split`-style functions for unusual patterns, and facts from more sources (such as `while`
-conditions), can be added later without breaking anything.
+- **Loop conditions:** Facts established by a `while` condition (such as `while 0 <= i and i < N`)
+  hold at the start of every iteration of its body, just as `if` conditions do, until a variable
+  they mention is reassigned. Facts from before a `while` or `loop` that mention a variable
+  mutated in the loop body are dropped inside the loop.
+- **Splitting and concatenating arrays:** The prelude functions `split::<K>(a)` (splitting
+  `[T; N]` into `([T; K], [T; N - K])`, with `N - K ≥ 0` checked by N024) and `concat(a, b)`
+  / `a.concat(b)` (joining `[T; N]` and `[T; M]` into `[T; N + M]`) rearrange fixed-size
+  arrays—including `[Qubit; N]`—without runtime overhead, enabling disjoint work on halves
+  of a register.
 
 ## 11. Unsafe
 

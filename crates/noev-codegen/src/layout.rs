@@ -243,7 +243,8 @@ impl<'p> LayoutCache<'p> {
             | TyKind::Assoc { .. }
             | TyKind::SizedArray(..)
             | TyKind::Size(_)
-            | TyKind::SizeSum { .. } => {
+            | TyKind::SizeSum { .. }
+            | TyKind::SizeOp { .. } => {
                 panic!("unmonomorphised type reached codegen: {:?}", ty)
             }
         }

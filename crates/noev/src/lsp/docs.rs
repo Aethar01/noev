@@ -34,6 +34,16 @@ pub fn builtin(b: Builtin) -> (String, String) {
              read. An error if it is entangled with other qubits, or if the backend cannot see \
              the state. Not reversible; a `sample` that reads amplitudes runs shot by shot.",
         ),
+        Builtin::Split => (
+            "fn split<const K: Int>(a: [T; N]) -> ([T; K], [T; N - K])",
+            "Splits a fixed-size array (including `[Qubit; N]`) into two disjoint arrays of lengths \
+             `K` and `N - K`. Requires `K <= N` (checked at compile time by N024).",
+        ),
+        Builtin::Concat => (
+            "fn concat(a: [T; N], b: [T; M]) -> [T; N + M]",
+            "Concatenates two fixed-size arrays (including `[Qubit; N]`) into one array of length \
+             `N + M`. Also callable as a method `a.concat(b)`.",
+        ),
         Builtin::Reset => (
             "fn reset(mut self) -> mut Self",
             "Returns the qubit to |0⟩; it stays usable. Not reversible.",

@@ -2973,12 +2973,12 @@ impl Owner<'_> {
                 let keep = use_ != Use::Discard && self.typed.types.has_ref(self.typed.ty(id));
                 let carried = self.expr(value, Use::Value);
                 self.expr(count, Use::Read);
-                // `[|0>; N - 1]` needs `N - 1 ≥ 0`.
+                // `[|0>; N - 1]` or `[|0>; N - M]` needs its size ≥ 0.
                 if let TyKind::SizedArray(_, len) = *self.typed.types.kind(self.typed.ty(id))
+                    && self.typed.types.size_needs_nonneg(len)
                     && let Some(form) = facts::size_form(&self.typed.types, len)
                     && form.as_constant().is_none()
                     && !facts::at_least_zero(&self.facts, &form)
-                    && matches!(self.typed.types.kind(len), TyKind::SizeSum { constant, .. } if *constant < 0)
                 {
                     let shown = self.typed.types.display(len, self.ast);
                     self.error(
@@ -3171,10 +3171,20 @@ impl Owner<'_> {
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond, Use::Read);
-                self.loop_body(body, Vec::new(), None);
+                let mut mutated = Vec::new();
+                assigned_locals_in_block(ast, self.typed, body, &mut mutated);
+                self.facts
+                    .retain(|f| !mutated.iter().any(|&local| f.mentions(local)));
+                let mut cond_facts = Vec::new();
+                facts::facts_from(ast, self.typed, cond, true, &mut cond_facts);
+                self.loop_body(body, cond_facts, None);
                 Vec::new()
             }
             ExprKind::Loop(body) => {
+                let mut mutated = Vec::new();
+                assigned_locals_in_block(ast, self.typed, body, &mut mutated);
+                self.facts
+                    .retain(|f| !mutated.iter().any(|&local| f.mentions(local)));
                 self.loop_body(body, Vec::new(), None);
                 Vec::new()
             }
@@ -4581,9 +4591,33 @@ impl Owner<'_> {
         found
     }
 
-    /// N024: the sizes a call's callee subtracts in must be proven at least 0, from the
-    /// sizes given and the facts here.
+    /// N024: the sizes a call's callee subtracts in (or `split::<K>`'s `N - K`) must be
+    /// proven at least 0, from the sizes given and the facts here.
     fn check_size_requirements(&mut self, call: ExprId, span: Span) {
+        if self.typed.callees[call.index()] == Some(Callee::Builtin(Builtin::Split)) {
+            let mut required = Vec::new();
+            self.typed
+                .types
+                .size_requirements(self.typed.ty(call), &mut required);
+            for size in required {
+                let Some(form) = facts::size_form(&self.typed.types, size) else {
+                    continue;
+                };
+                if facts::at_least_zero(&self.facts, &form) {
+                    continue;
+                }
+                let shown = self.typed.types.display(size, self.ast);
+                self.error(
+                    "N024",
+                    span,
+                    format!("`split` needs `{shown}` to be at least 0, which is not proven here"),
+                )
+                .help = Some(format!(
+                    "prove it first with `assert`, as in `assert 0 <= {shown}`"
+                ));
+            }
+            return;
+        }
         let Some(Callee::Fn(f)) = self.typed.callees[call.index()] else {
             return;
         };
@@ -5454,6 +5488,151 @@ impl Owner<'_> {
 
 fn facts_constant(value: i64) -> Linear {
     facts::constant_form(value)
+}
+
+/// Collects every local variable whose root is assigned inside `block` (including nested
+/// control flow), so `while`/`loop` can drop stale pre-loop facts mentioning mutated locals.
+fn assigned_locals_in_block(ast: &Ast, typed: &Typed, block: BlockId, out: &mut Vec<LocalId>) {
+    for &stmt in ast.list(ast.block(block).stmts) {
+        match ast.stmt(stmt).kind {
+            StmtKind::Assign { place, value, .. } => {
+                if let Some(root) = place_root_local(ast, typed, place)
+                    && !out.contains(&root)
+                {
+                    out.push(root);
+                }
+                assigned_locals_in_expr(ast, typed, place, out);
+                assigned_locals_in_expr(ast, typed, value, out);
+            }
+            StmtKind::Let { init, .. } => assigned_locals_in_expr(ast, typed, init, out),
+            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+                assigned_locals_in_expr(ast, typed, e, out);
+            }
+            StmtKind::Assert { cond, msg } => {
+                assigned_locals_in_expr(ast, typed, cond, out);
+                if let Some(m) = msg {
+                    assigned_locals_in_expr(ast, typed, m, out);
+                }
+            }
+            StmtKind::Expr { expr, .. } => assigned_locals_in_expr(ast, typed, expr, out),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+        }
+    }
+}
+
+fn place_root_local(ast: &Ast, typed: &Typed, mut expr: ExprId) -> Option<LocalId> {
+    loop {
+        match ast.expr(expr).kind {
+            ExprKind::Name(_) => {
+                return match typed.res[expr.index()] {
+                    Res::Local(l) => Some(l),
+                    _ => None,
+                };
+            }
+            ExprKind::Field { base, .. }
+            | ExprKind::TupleIndex { base, .. }
+            | ExprKind::Index { base, .. } => expr = base,
+            ExprKind::Own { place, .. } => expr = place,
+            _ => return None,
+        }
+    }
+}
+
+fn assigned_locals_in_expr(ast: &Ast, typed: &Typed, expr: ExprId, out: &mut Vec<LocalId>) {
+    match ast.expr(expr).kind {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Loop(b) => {
+            assigned_locals_in_block(ast, typed, b, out);
+        }
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            assigned_locals_in_expr(ast, typed, cond, out);
+            assigned_locals_in_block(ast, typed, then, out);
+            if let Some(e) = otherwise {
+                assigned_locals_in_expr(ast, typed, e, out);
+            }
+        }
+        ExprKind::While { cond, body } => {
+            assigned_locals_in_expr(ast, typed, cond, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::For {
+            start, end, body, ..
+        } => {
+            assigned_locals_in_expr(ast, typed, start, out);
+            assigned_locals_in_expr(ast, typed, end, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            assigned_locals_in_expr(ast, typed, scrutinee, out);
+            for arm in ast.list(arms) {
+                if let Some(g) = arm.guard {
+                    assigned_locals_in_expr(ast, typed, g, out);
+                }
+                assigned_locals_in_expr(ast, typed, arm.body, out);
+            }
+        }
+        ExprKind::Ctrl { controls, body } => {
+            for c in ast.list(controls) {
+                assigned_locals_in_expr(ast, typed, c.expr, out);
+            }
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::With { with, body } => {
+            assigned_locals_in_block(ast, typed, with, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::Adj(inner) | ExprKind::Try(inner) | ExprKind::Unary { operand: inner, .. } => {
+            assigned_locals_in_expr(ast, typed, inner, out);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            assigned_locals_in_expr(ast, typed, lhs, out);
+            assigned_locals_in_expr(ast, typed, rhs, out);
+        }
+        ExprKind::Call { callee, args } => {
+            assigned_locals_in_expr(ast, typed, callee, out);
+            for &a in ast.list(args) {
+                assigned_locals_in_expr(ast, typed, a, out);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            assigned_locals_in_expr(ast, typed, receiver, out);
+            for &a in ast.list(args) {
+                assigned_locals_in_expr(ast, typed, a, out);
+            }
+        }
+        ExprKind::Array(elems) | ExprKind::Tuple(elems) => {
+            for &e in ast.list(elems) {
+                assigned_locals_in_expr(ast, typed, e, out);
+            }
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            assigned_locals_in_expr(ast, typed, value, out);
+            assigned_locals_in_expr(ast, typed, count, out);
+        }
+        ExprKind::Field { base, .. } | ExprKind::TupleIndex { base, .. } => {
+            assigned_locals_in_expr(ast, typed, base, out);
+        }
+        ExprKind::Index { base, index } => {
+            assigned_locals_in_expr(ast, typed, base, out);
+            assigned_locals_in_expr(ast, typed, index, out);
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for f in ast.list(fields) {
+                if let Some(v) = f.value {
+                    assigned_locals_in_expr(ast, typed, v, out);
+                }
+            }
+        }
+        ExprKind::Own { place, .. } => assigned_locals_in_expr(ast, typed, place, out),
+        ExprKind::Sample { shots, body } => {
+            assigned_locals_in_expr(ast, typed, shots, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        _ => {}
+    }
 }
 
 /// Whether `prefix` is `place` or contains it.

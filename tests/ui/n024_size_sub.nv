@@ -1,0 +1,18 @@
+fn bad_repeat<const N: Int, const M: Int>() {
+    let r = [|0>; N - M] //~ N024
+    let _ = mv r.measure()
+}
+
+fn bad_split<const N: Int, const M: Int>(r: [Qubit; N]) {
+    let (a, b) = split::<M>(mv r) //~ N024
+    let _ = mv a.measure()
+    let _ = mv b.measure()
+}
+
+fn sub_helper<const N: Int, const M: Int>() -> [Int; N - M] {
+    [0; N - M]
+}
+
+fn bad_call() {
+    let _ = sub_helper::<2, 5>() //~ N024
+}
