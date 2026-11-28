@@ -96,6 +96,7 @@ pub enum TokenKind {
     // Punctuation
     Dot,
     DotDot,
+    DotDotEq,
     Comma,
     Semi,
     Colon,
@@ -198,6 +199,7 @@ impl TokenKind {
         matches!(
             self,
             Dot | DotDot
+                | DotDotEq
                 | ColonColon
                 | Colon
                 | Comma

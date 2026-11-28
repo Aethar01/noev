@@ -300,6 +300,7 @@ impl Lexer<'_> {
             (b'-', b'>', _) => (Arrow, 2),
             (b'=', b'>', _) => (FatArrow, 2),
             (b':', b':', _) => (ColonColon, 2),
+            (b'.', b'.', b'=') => (DotDotEq, 3),
             (b'.', b'.', _) => (DotDot, 2),
             (b'+', ..) => (Plus, 1),
             (b'-', ..) => (Minus, 1),

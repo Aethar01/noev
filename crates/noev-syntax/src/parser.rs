@@ -2346,7 +2346,12 @@ impl Parser<'_> {
         let (var, _) = self.name("a loop variable");
         self.expect(TokenKind::In, "`in`");
         let range_start = self.expr_no_struct();
-        self.expect(TokenKind::DotDot, "`..` and the end of the range");
+        let inclusive = if self.eat(TokenKind::DotDotEq) {
+            true
+        } else {
+            self.expect(TokenKind::DotDot, "`..` or `..=` and the end of the range");
+            false
+        };
         let range_end = self.expr_no_struct();
         self.skip_newlines();
         let body = self.block();
@@ -2355,6 +2360,7 @@ impl Parser<'_> {
                 var,
                 start: range_start,
                 end: range_end,
+                inclusive,
                 body,
             },
             start,

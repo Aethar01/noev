@@ -685,7 +685,7 @@ module.exports = grammar({
         field('variable', $.identifier),
         'in',
         field('start', $._expression),
-        '..',
+        choice('..', '..='),
         field('end', $._expression),
         field('body', $.block),
       ),

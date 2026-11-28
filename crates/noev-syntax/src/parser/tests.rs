@@ -156,9 +156,17 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
             format!("(match {} {})", e(scrutinee), arms.join(" "))
         }
         ExprKind::For {
-            var, start, end, ..
+            var,
+            start,
+            end,
+            inclusive,
+            ..
         } => {
-            format!("(for {} {} {})", ast.name(var), e(start), e(end))
+            if inclusive {
+                format!("(for= {} {} {})", ast.name(var), e(start), e(end))
+            } else {
+                format!("(for {} {} {})", ast.name(var), e(start), e(end))
+            }
         }
         ExprKind::Ctrl { controls, .. } => {
             let cs: Vec<String> = ast
@@ -874,4 +882,9 @@ fn negative_ctrl_controls() {
 #[test]
 fn adj_block() {
     assert_eq!(expr("adj { q.h(); q.s() }"), "(adj (block))");
+}
+
+#[test]
+fn inclusive_range_for() {
+    assert_eq!(expr("for i in 0..=3 { i }"), "(for= i 0 3)");
 }

@@ -2118,8 +2118,12 @@ impl Builder<'_> {
                 self.terminate_into(Terminator::Goto(head), exit);
             }
             ExprKind::For {
-                start, end, body, ..
-            } => self.for_loop(id, start, end, body),
+                start,
+                end,
+                inclusive,
+                body,
+                ..
+            } => self.for_loop(id, start, end, inclusive, body),
             ExprKind::Ctrl { controls, body } => {
                 let mut places = Vec::new();
                 let mut negated = Vec::new();
@@ -2325,7 +2329,14 @@ impl Builder<'_> {
         self.terminate_into(Terminator::Goto(join), join);
     }
 
-    fn for_loop(&mut self, id: ExprId, start: ExprId, end: ExprId, body: ast::BlockId) {
+    fn for_loop(
+        &mut self,
+        id: ExprId,
+        start: ExprId,
+        end: ExprId,
+        inclusive: bool,
+        body: ast::BlockId,
+    ) {
         let Res::Local(var) = self.typed.res[id.index()] else {
             return;
         };
@@ -2344,13 +2355,14 @@ impl Builder<'_> {
         );
         self.terminate_into(Terminator::Goto(head), head);
         let more = self.temp(Ty::BOOL);
+        let cmp = if inclusive {
+            ast::BinaryOp::Le
+        } else {
+            ast::BinaryOp::Lt
+        };
         self.assign(
             more.clone(),
-            Rvalue::Binary(
-                ast::BinaryOp::Lt,
-                Operand::Copy(counter.clone()),
-                Operand::Copy(end),
-            ),
+            Rvalue::Binary(cmp, Operand::Copy(counter.clone()), Operand::Copy(end)),
         );
         self.terminate_into(
             Terminator::Branch {

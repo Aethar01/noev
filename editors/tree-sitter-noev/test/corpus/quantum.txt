@@ -314,3 +314,32 @@ fn f() {
                 (identifier)
                 (method_identifier)
                 (arguments)))))))))
+
+================================================================================
+Inclusive range loop
+================================================================================
+
+fn f() {
+    for i in 0..=3 {
+        r[i].x()
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (for_expression
+        (identifier)
+        (integer)
+        (integer)
+        (block
+          (method_call_expression
+            (index_expression
+              (identifier)
+              (identifier))
+            (method_identifier)
+            (arguments)))))))

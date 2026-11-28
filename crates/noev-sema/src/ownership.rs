@@ -3079,7 +3079,11 @@ impl Owner<'_> {
                 Vec::new()
             }
             ExprKind::For {
-                start, end, body, ..
+                start,
+                end,
+                inclusive,
+                body,
+                ..
             } => {
                 self.expr(start, Use::Read);
                 self.expr(end, Use::Read);
@@ -3091,7 +3095,7 @@ impl Owner<'_> {
                 if let Some(var) = var {
                     let start = facts::linear(ast, self.typed, start);
                     let end = facts::linear(ast, self.typed, end);
-                    facts::loop_facts(var, start, end, &mut new);
+                    facts::loop_facts(var, start, end, inclusive, &mut new);
                 }
                 self.loop_body(body, new, var);
                 Vec::new()

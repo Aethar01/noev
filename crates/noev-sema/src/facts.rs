@@ -260,13 +260,24 @@ pub fn facts_from(ast: &Ast, typed: &Typed, cond: ExprId, positive: bool, out: &
     }
 }
 
-/// The facts a `for v in start..end` loop establishes inside its body.
-pub fn loop_facts(var: LocalId, start: Option<Linear>, end: Option<Linear>, out: &mut Vec<Fact>) {
+/// The facts a `for v in start..end` (or `..=` when `inclusive`) loop establishes inside its body.
+pub fn loop_facts(
+    var: LocalId,
+    start: Option<Linear>,
+    end: Option<Linear>,
+    inclusive: bool,
+    out: &mut Vec<Fact>,
+) {
     let v = Linear::var(Var::Local(var));
     if let Some(f) = start.and_then(|s| s.sub(&v)) {
         out.push(Fact::NonPositive(f));
     }
-    if let Some(f) = end.and_then(|e| v.sub(&e)?.add(&Linear::constant(1))) {
+    let upper = if inclusive {
+        end.and_then(|e| v.sub(&e))
+    } else {
+        end.and_then(|e| v.sub(&e)?.add(&Linear::constant(1)))
+    };
+    if let Some(f) = upper {
         out.push(Fact::NonPositive(f));
     }
 }
@@ -480,7 +491,13 @@ mod tests {
         let (i, j) = (var(0), var(1));
         let mut facts = Vec::new();
         // for j in i + 1..4
-        loop_facts(LocalId::from_index(1), i.add(&c(1)), Some(c(4)), &mut facts);
+        loop_facts(
+            LocalId::from_index(1),
+            i.add(&c(1)),
+            Some(c(4)),
+            false,
+            &mut facts,
+        );
         assert!(differ(&facts, &j, &i));
         assert!(!differ(&[], &j, &i));
     }
@@ -489,7 +506,13 @@ mod tests {
     fn reversal_is_not_provable() {
         let i = var(0);
         let mut facts = Vec::new();
-        loop_facts(LocalId::from_index(0), Some(c(0)), Some(c(4)), &mut facts);
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            Some(c(4)),
+            false,
+            &mut facts,
+        );
         let mirror = c(3).sub(&i).unwrap();
         assert!(!differ(&facts, &i, &mirror));
         facts.push(Fact::NonZero(i.sub(&mirror).unwrap()));
@@ -501,10 +524,32 @@ mod tests {
     fn intervals() {
         let i = var(0);
         let mut facts = Vec::new();
-        loop_facts(LocalId::from_index(0), Some(c(0)), Some(c(3)), &mut facts);
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            Some(c(3)),
+            false,
+            &mut facts,
+        );
         let form = i.scale(2).unwrap().add(&c(1)).unwrap();
         assert_eq!(interval(&facts, &form), (Some(1), Some(5)));
         assert_eq!(interval(&[], &i), (None, None));
+    }
+
+    #[test]
+    fn inclusive_loop_bounds() {
+        let i = var(0);
+        let mut facts = Vec::new();
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            Some(c(3)),
+            true,
+            &mut facts,
+        );
+        assert_eq!(interval(&facts, &i), (Some(0), Some(3)));
+        assert!(below(&facts, &i, &c(4)));
+        assert!(!below(&facts, &i, &c(3)));
     }
 
     #[test]
@@ -512,7 +557,13 @@ mod tests {
         let (i, n) = (var(0), Linear::var(Var::Size(Ty::INT)));
         let mut facts = Vec::new();
         // for i in 0..n - 1: i + 1 < n, and i < n.
-        loop_facts(LocalId::from_index(0), Some(c(0)), n.sub(&c(1)), &mut facts);
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            n.sub(&c(1)),
+            false,
+            &mut facts,
+        );
         assert!(below(&facts, &i.add(&c(1)).unwrap(), &n));
         assert!(below(&facts, &i, &n));
         assert!(!below(&facts, &i.add(&c(2)).unwrap(), &n));

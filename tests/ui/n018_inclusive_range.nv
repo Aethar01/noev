@@ -1,0 +1,6 @@
+// Inclusive range `0..=4` allows i = 4, which is out of range for `[Qubit; 4]`.
+fn bad(r: mut [Qubit; 4]) {
+    for i in 0..=4 {
+        r[i].x() //~ N018
+    }
+}

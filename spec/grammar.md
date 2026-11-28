@@ -134,7 +134,7 @@ type-checked, each format spec is checked against its value's type
 +  -  *  /  %  &  |  ^  ~  <<  >>
 == != <  <=  >  >=  and  or  not
 =  += -= *= /= %= &= |= ^= <<= >>=
-.  ,  ;  :  ::  ->  =>  ..  (  )  [  ]  {  }
+.  ,  ;  :  ::  ->  =>  ..  ..=  (  )  [  ]  {  }
 ```
 
 `and`, `or` and `not` are logical operators on `Bool` (`and`/`or` short-circuit). `&`, `|`,
@@ -293,7 +293,7 @@ used (see [ownership.md](ownership.md) §2).
 
 ```ebnf
 if_expr     = "if" expr_no_struct block [ "else" ( block | if_expr ) ] ;
-for_expr    = "for" IDENT "in" expr_no_struct ".." expr_no_struct block ;
+for_expr    = "for" IDENT "in" expr_no_struct ( ".." | "..=" ) expr_no_struct block ;
 while_expr  = "while" expr_no_struct block ;
 sample_expr = "sample" expr_no_struct block ;
 match_expr  = "match" expr_no_struct "{" { arm ( "," | sep ) } "}" ;
@@ -314,7 +314,8 @@ unsafe_block = "unsafe" block ;
   controlling on \|0⟩ instead of \|1⟩ (and for a register or pure quantum value, on every qubit
   in it being \|0⟩). Positive and negative controls can be mixed (`ctrl !a, b { c.x() }`).
   Using a qubit as an `if` condition, or a classical value as a `ctrl` control, is a type error.
-- `for i in a..b` iterates over the half-open integer range.
+- `for i in a..b` iterates over the half-open integer range `[a, b)`, and `for i in a..=b`
+  iterates over the inclusive integer range `[a, b]`.
 - `assert cond` checks a `Bool` condition at runtime and stops the program if it is false.
   The compiler also uses it as a known fact (see [ownership.md](ownership.md) §10).
 - `sample n { … }` runs its block `n` times, each run separate from the others and from the

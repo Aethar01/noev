@@ -3666,6 +3666,7 @@ impl<'a> Checker<'a> {
                 start,
                 end,
                 body,
+                ..
             } => {
                 self.expr(start, Expect::Ty(Ty::INT));
                 self.expr(end, Expect::Ty(Ty::INT));

@@ -1005,14 +1005,16 @@ pub enum ExprKind {
         /// The arms, in order.
         arms: List<Arm>,
     },
-    /// `for var in start..end { … }`.
+    /// `for var in start..end { … }` or `for var in start..=end { … }`.
     For {
         /// The loop variable.
         var: Symbol,
         /// The first value.
         start: ExprId,
-        /// One past the last value.
+        /// The end value (exclusive unless `inclusive` is `true`).
         end: ExprId,
+        /// `true` for `..=`, `false` for `..`.
+        inclusive: bool,
         /// The body.
         body: BlockId,
     },
