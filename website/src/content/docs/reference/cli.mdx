@@ -122,6 +122,14 @@ noev new <NAME> [--lib]
 noev init [PATH] [--lib]
 ```
 
+## `noev fmt`
+
+Format `.nv` source files in place (preserving comments, kets/bras, closures, and generics), or verify formatting with `--check`.
+
+```bash
+noev fmt [--check] [PATHS...]
+```
+
 ## `noev expand`
 
 Print a program's source with inferred `rev` modifiers and implicit `ref`/`mut` lends made explicit.

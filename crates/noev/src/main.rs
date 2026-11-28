@@ -201,6 +201,16 @@ enum Command {
         messages: MessageOptions,
     },
 
+    /// Format `.nv` source files in place (or verify formatting with `--check`)
+    Fmt {
+        /// Check formatting without modifying files; exit non-zero if any file would change
+        #[arg(long)]
+        check: bool,
+
+        /// `.nv` files or directories to format (defaults to `.`)
+        paths: Vec<PathBuf>,
+    },
+
     /// Save a program's circuits without running anything quantum (the same as
     /// `run --backend=export`)
     Export {
@@ -503,6 +513,7 @@ fn main() -> ExitCode {
                 Err(code) => code,
             }
         }
+        Command::Fmt { check, paths } => run_fmt(check, &paths),
         Command::Export {
             file,
             output,
@@ -2250,5 +2261,87 @@ fn expand_source(checked: &Checked) {
         if !out.ends_with('\n') {
             println!();
         }
+    }
+}
+
+fn collect_nv_files(root: &Path, out: &mut Vec<PathBuf>) {
+    if root.is_file() {
+        if root.extension().and_then(|e| e.to_str()) == Some("nv") {
+            out.push(root.to_path_buf());
+        }
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    children.sort();
+    for path in children {
+        if path.is_dir() {
+            let skip = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, ".git" | "target" | "node_modules"));
+            if !skip {
+                collect_nv_files(&path, out);
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("nv") {
+            out.push(path);
+        }
+    }
+}
+
+fn run_fmt(check: bool, paths: &[PathBuf]) -> ExitCode {
+    let mut files = Vec::new();
+    if paths.is_empty() {
+        collect_nv_files(Path::new("."), &mut files);
+    } else {
+        for p in paths {
+            if !p.exists() {
+                anstream::eprintln!("{ERROR}error:{ERROR:#} `{}` does not exist", p.display());
+                return ExitCode::from(1);
+            }
+            collect_nv_files(p, &mut files);
+        }
+    }
+    let mut needs_fmt = false;
+    let mut had_error = false;
+    for path in files {
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                anstream::eprintln!("{ERROR}error:{ERROR:#} cannot read `{}`: {e}", path.display());
+                had_error = true;
+                continue;
+            }
+        };
+        let formatted = match noev::fmt::format_source(&src) {
+            Ok(f) => f,
+            Err(e) => {
+                anstream::eprintln!(
+                    "{ERROR}error:{ERROR:#} cannot format `{}`: {e}",
+                    path.display()
+                );
+                had_error = true;
+                continue;
+            }
+        };
+        if formatted != src {
+            if check {
+                anstream::eprintln!("Diff in {}", path.display());
+                needs_fmt = true;
+            } else if let Err(e) = std::fs::write(&path, formatted) {
+                anstream::eprintln!(
+                    "{ERROR}error:{ERROR:#} cannot write `{}`: {e}",
+                    path.display()
+                );
+                had_error = true;
+            }
+        }
+    }
+    if had_error || (check && needs_fmt) {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }

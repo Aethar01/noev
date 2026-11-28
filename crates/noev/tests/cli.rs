@@ -1,4 +1,4 @@
-//! Integration tests for CLI ergonomics (`--message-format=json`, `new`/`init`, `expand`).
+//! Integration tests for CLI ergonomics (`--message-format=json`, `new`/`init`, `expand`, `fmt`).
 
 use std::process::Command;
 
@@ -98,6 +98,31 @@ fn expand_inserts_inferred_rev_and_explicit_lends() {
     std::fs::write(&expanded_file, &expanded).unwrap();
     let chk = noev().args(["check"]).arg(&expanded_file).output().unwrap();
     assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn fmt_formats_and_checks_files() {
+    let tmp = std::env::temp_dir().join(format!("noev_cli_fmt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let file = tmp.join("messy.nv");
+    std::fs::write(&file, "fn main(){\nlet x=1+2\nprint(x)\n}\n").unwrap();
+
+    // --check fails on unformatted file
+    let chk1 = noev().args(["fmt", "--check"]).arg(&file).output().unwrap();
+    assert!(!chk1.status.success());
+
+    // Format in place
+    let fmt = noev().args(["fmt"]).arg(&file).output().unwrap();
+    assert!(fmt.status.success(), "{}", String::from_utf8_lossy(&fmt.stderr));
+    let content = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(content, "fn main() {\n    let x = 1 + 2\n    print(x)\n}\n");
+
+    // --check now passes
+    let chk2 = noev().args(["fmt", "--check"]).arg(&file).output().unwrap();
+    assert!(chk2.status.success());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
