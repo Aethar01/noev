@@ -19,6 +19,8 @@
 
 pub mod embed;
 #[doc(hidden)]
+pub mod fmt;
+#[doc(hidden)]
 pub mod package;
 
 pub use embed::{

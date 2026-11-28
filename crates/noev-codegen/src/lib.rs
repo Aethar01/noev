@@ -165,6 +165,8 @@ pub struct CodegenOptions {
     pub runtime_abi: RuntimeAbi,
     /// Emit a native test runner `main` executing `program.tests` instead of `program.main`.
     pub test_harness: bool,
+    /// Emit DWARF debug metadata / source locations (`-g` / `--debug`).
+    pub debug_info: bool,
 }
 
 impl CodegenOptions {
@@ -348,7 +350,7 @@ impl CodeGenerator for CraneliftCodegen {
             cranelift_module::default_libcall_names(),
         )?;
         let mut module = ObjectModule::new(builder);
-        lower::compile_program(&mut module, program, opts.test_harness)?;
+        lower::compile_program(&mut module, program, opts.test_harness, opts.debug_info)?;
         let product = module.finish();
         product.emit().map_err(|e| CodegenError(e.to_string()))
     }

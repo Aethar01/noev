@@ -3,6 +3,18 @@
 use noev_syntax::ast::BinaryOp;
 use noev_syntax::{Ast, FxHashMap, Span, Symbol};
 
+/// Which function trait a closure or `Fn*` call uses (`spec/types.md` §6), ordered from
+/// weakest (`FnOnce`) to strongest (`Fn`): `Fn` implies `FnMut` implies `FnOnce`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FnKind {
+    /// Callable once by value (`mv self`).
+    FnOnce = 0,
+    /// Callable repeatedly by exclusive reference (`mut self`).
+    FnMut = 1,
+    /// Callable repeatedly by shared reference (`ref self`).
+    Fn = 2,
+}
+
 /// What an operator trait in `std::ops` or `std::cmp` stands for (`spec/types.md` §6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpKind {
@@ -198,15 +210,25 @@ pub enum TyKind {
     /// A size given as a type argument: the `4` of `Reg<4>`.
     Size(u64),
     /// A size computed from size parameters, `constant + k·N + …`, such as the `N + 1` of
-    /// `[Qubit; N + 1]` or the `N - 1` of `[Qubit; N - 1]` (`spec/types.md` §6). Made only by
+    /// `[Qubit; N + 1]` or the `N - M` of `[Qubit; N - M]` (`spec/types.md` §6). Made only by
     /// [`Types::size_sum`], so it has at least one term and is not a parameter alone, its
-    /// terms are sorted and their factors positive, and equal sums are the same type. A
-    /// negative constant makes it a requirement on its parameters (N024).
+    /// terms are sorted and non-zero, and equal sums are the same type. A negative constant
+    /// or negative term coefficient makes it a requirement on its parameters (N024).
     SizeSum {
         /// The constant.
         constant: i64,
-        /// Each size parameter, with its factor.
-        terms: Box<[(Ty, u64)]>,
+        /// Each size parameter (or atomic [`TyKind::SizeOp`]), with its signed factor.
+        terms: Box<[(Ty, i64)]>,
+    },
+    /// A non-linear size expression: `lhs * rhs` (`mul = true`) or `lhs / rhs` (`mul = false`),
+    /// such as `[Qubit; N * M]` or `[Qubit; N / 2]` (`spec/types.md` §6).
+    SizeOp {
+        /// `true` for `*`, `false` for integer `/`.
+        mul: bool,
+        /// Left operand size.
+        lhs: Ty,
+        /// Right operand size.
+        rhs: Ty,
     },
     /// `Distribution<T>`.
     Distribution(Ty),
@@ -349,6 +371,13 @@ pub struct Types {
     /// `std::ops`'s traits, in the order of [`OPS`], by their positions in the checker's
     /// table of traits, once a program uses them.
     pub ops: [Option<u32>; OPS.len()],
+    /// `std::convert::From`, by its position in the checker's table of traits, once a
+    /// program uses it.
+    pub from_trait: Option<u32>,
+    /// Prelude function traits `[FnOnce, FnMut, Fn]`, indexed by [`FnKind`] as `usize`.
+    pub fn_traits: [Option<u32>; 3],
+    /// `std::iter::Iterator`, by its position in the checker's table of traits.
+    pub iter_trait: Option<u32>,
 }
 
 macro_rules! basic {
@@ -374,6 +403,9 @@ macro_rules! basic {
                     instances: FxHashMap::default(),
                     measure: None,
                     ops: [None; OPS.len()],
+                    from_trait: None,
+                    fn_traits: [None; 3],
+                    iter_trait: None,
                 }
             }
         }
@@ -590,22 +622,24 @@ impl Types {
         self.intern(TyKind::Param(id))
     }
 
-    /// Whether `ty` is a size: a size parameter, a size given as an argument, or a sum of
-    /// them.
+    /// Whether `ty` is a size: a size parameter, a size given as an argument, or a size
+    /// expression (`N + 1`, `N - M`, `N * M`, `N / 2`).
     pub fn is_size(&self, ty: Ty) -> bool {
         match *self.kind(ty) {
-            TyKind::Size(_) | TyKind::SizeSum { .. } => true,
+            TyKind::Size(_) | TyKind::SizeSum { .. } | TyKind::SizeOp { .. } => true,
             TyKind::Param(p) => self.params[p.index()].size,
             _ => false,
         }
     }
 
-    /// A size as `constant + Σ k·N`: `None` if `ty` is not a size, or too large.
-    pub fn size_parts(&self, ty: Ty) -> Option<(i64, Vec<(Ty, u64)>)> {
+    /// A size as `constant + Σ k·N` (with signed `k`, treating `SizeOp` as an atomic term):
+    /// `None` if `ty` is not a size, or too large.
+    pub fn size_parts(&self, ty: Ty) -> Option<(i64, Vec<(Ty, i64)>)> {
         match self.kind(ty) {
             &TyKind::Size(n) => Some((i64::try_from(n).ok()?, Vec::new())),
             TyKind::Param(p) if self.params[p.index()].size => Some((0, vec![(ty, 1)])),
             TyKind::SizeSum { constant, terms } => Some((*constant, terms.to_vec())),
+            TyKind::SizeOp { .. } => Some((0, vec![(ty, 1)])),
             _ => None,
         }
     }
@@ -613,9 +647,9 @@ impl Types {
     /// The size `constant + Σ k·N`, normalised: a fixed size without terms, the parameter
     /// itself for `1·N`, otherwise a [`TyKind::SizeSum`]. `None` if it overflows, or has no
     /// terms and is negative.
-    pub fn size_sum(&mut self, constant: i64, mut terms: Vec<(Ty, u64)>) -> Option<Ty> {
+    pub fn size_sum(&mut self, constant: i64, mut terms: Vec<(Ty, i64)>) -> Option<Ty> {
         terms.sort_unstable_by_key(|&(p, _)| p);
-        let mut merged: Vec<(Ty, u64)> = Vec::with_capacity(terms.len());
+        let mut merged: Vec<(Ty, i64)> = Vec::with_capacity(terms.len());
         for (p, k) in terms {
             match merged.last_mut() {
                 Some((q, j)) if *q == p => *j = j.checked_add(k)?,
@@ -642,37 +676,137 @@ impl Types {
     }
 
     /// `k * a` for a size `a`; `None` if it is not a size or it overflows.
-    pub fn size_scale(&mut self, k: u64, a: Ty) -> Option<Ty> {
+    pub fn size_scale(&mut self, k: i64, a: Ty) -> Option<Ty> {
         let (c, terms) = self.size_parts(a)?;
         let terms = terms
             .into_iter()
             .map(|(p, j)| Some((p, j.checked_mul(k)?)))
             .collect::<Option<Vec<_>>>()?;
-        self.size_sum(c.checked_mul(i64::try_from(k).ok()?)?, terms)
+        self.size_sum(c.checked_mul(k)?, terms)
     }
 
-    /// `a - b` for sizes, where `b` is a number or takes away only terms `a` has: `N - 1`,
-    /// `N + M - M`. `Err(true)` when `b` has a term `a` lacks, `Err(false)` when either is not
-    /// a size, it overflows, or it is a negative number.
-    pub fn size_sub(&mut self, a: Ty, b: Ty) -> Result<Ty, bool> {
-        let (c, mut terms) = self.size_parts(a).ok_or(false)?;
-        let (d, less) = self.size_parts(b).ok_or(false)?;
+    /// `a - b` for sizes (`N - 1`, `N - M`, `N + M - M`). `None` if either is not a size,
+    /// it overflows, or it folds to a negative constant.
+    pub fn size_sub(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        let (c, mut terms) = self.size_parts(a)?;
+        let (d, less) = self.size_parts(b)?;
         for (p, k) in less {
-            let at = terms.iter().position(|&(q, _)| q == p).ok_or(true)?;
-            terms[at].1 = terms[at].1.checked_sub(k).ok_or(true)?;
+            terms.push((p, k.checked_neg()?));
         }
-        self.size_sum(c.checked_sub(d).ok_or(false)?, terms)
-            .ok_or(false)
+        self.size_sum(c.checked_sub(d)?, terms)
     }
 
-    /// The sizes in `ty` that subtract (`N - 1`): each must be at least 0 where `ty` is
-    /// used with values for its parameters (N024).
+    /// `a * b` for sizes (`2 * N`, `N * M`). Folds constant factors via [`Types::size_scale`]
+    /// and canonicalizes symbolic products so `M * N == N * M`.
+    pub fn size_mul(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        if !self.is_size(a) || !self.is_size(b) {
+            return None;
+        }
+        match (self.kind(a), self.kind(b)) {
+            (&TyKind::Size(0), _) | (_, &TyKind::Size(0)) => Some(self.intern(TyKind::Size(0))),
+            (&TyKind::Size(1), _) => Some(b),
+            (_, &TyKind::Size(1)) => Some(a),
+            (&TyKind::Size(k), _) => self.size_scale(i64::try_from(k).ok()?, b),
+            (_, &TyKind::Size(k)) => self.size_scale(i64::try_from(k).ok()?, a),
+            _ => {
+                let (lhs, rhs) = if a <= b { (a, b) } else { (b, a) };
+                Some(self.intern(TyKind::SizeOp {
+                    mul: true,
+                    lhs,
+                    rhs,
+                }))
+            }
+        }
+    }
+
+    /// `a / b` for sizes (`N / 2`, `N / M`). Rejects division by constant `0` and folds
+    /// exact constant factors like `(2 * N) / 2` to `N`.
+    pub fn size_div(&mut self, a: Ty, b: Ty) -> Result<Ty, &'static str> {
+        if !self.is_size(a) || !self.is_size(b) {
+            return Err("expected a constant integer size");
+        }
+        match (self.kind(a), self.kind(b)) {
+            (_, &TyKind::Size(0)) => Err("cannot divide a size by 0"),
+            (_, &TyKind::Size(1)) => Ok(a),
+            (&TyKind::Size(m), &TyKind::Size(n)) => Ok(self.intern(TyKind::Size(m / n))),
+            (_, &TyKind::Size(k)) => {
+                if let Ok(ks) = i64::try_from(k)
+                    && let TyKind::SizeSum { constant, terms } = self.kind(a).clone()
+                    && constant % ks == 0
+                    && terms.iter().all(|&(_, j)| j % ks == 0)
+                {
+                    let terms = terms.iter().map(|&(p, j)| (p, j / ks)).collect();
+                    if let Some(simplified) = self.size_sum(constant / ks, terms) {
+                        return Ok(simplified);
+                    }
+                }
+                if let TyKind::SizeOp {
+                    mul: true,
+                    lhs,
+                    rhs,
+                } = *self.kind(a)
+                {
+                    if lhs == b {
+                        return Ok(rhs);
+                    }
+                    if rhs == b {
+                        return Ok(lhs);
+                    }
+                }
+                Ok(self.intern(TyKind::SizeOp {
+                    mul: false,
+                    lhs: a,
+                    rhs: b,
+                }))
+            }
+            _ => {
+                if let TyKind::SizeOp {
+                    mul: true,
+                    lhs,
+                    rhs,
+                } = *self.kind(a)
+                {
+                    if lhs == b {
+                        return Ok(rhs);
+                    }
+                    if rhs == b {
+                        return Ok(lhs);
+                    }
+                }
+                Ok(self.intern(TyKind::SizeOp {
+                    mul: false,
+                    lhs: a,
+                    rhs: b,
+                }))
+            }
+        }
+    }
+
+    /// Whether a size expression subtracts (has a negative constant or negative term
+    /// coefficient) and therefore requires proving `>= 0` (N024).
+    pub fn size_needs_nonneg(&self, ty: Ty) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::SizeSum { constant, terms }
+                if *constant < 0 || terms.iter().any(|&(_, k)| k < 0)
+        )
+    }
+
+    /// The sizes in `ty` that subtract (`N - 1`, `N - M`): each must be at least 0 where `ty`
+    /// is used with values for its parameters (N024).
     pub fn size_requirements(&self, ty: Ty, found: &mut Vec<Ty>) {
         match self.kind(ty) {
-            TyKind::SizeSum { constant, .. } if *constant < 0 => {
-                if !found.contains(&ty) {
+            TyKind::SizeSum { terms, .. } => {
+                if self.size_needs_nonneg(ty) && !found.contains(&ty) {
                     found.push(ty);
                 }
+                for &(p, _) in terms.iter() {
+                    self.size_requirements(p, found);
+                }
+            }
+            TyKind::SizeOp { lhs, rhs, .. } => {
+                self.size_requirements(*lhs, found);
+                self.size_requirements(*rhs, found);
             }
             TyKind::Tuple(elems) => {
                 for &e in elems.iter() {
@@ -814,31 +948,37 @@ impl Types {
                 self.sized_array(elem, len)
             }
             TyKind::SizeSum { constant, terms } => {
-                // The constant on its own may be negative: add it last.
-                let mut sum = Ty::ERROR;
-                let mut first = true;
+                let mut total_c = constant;
+                let mut acc_terms: Vec<(Ty, i64)> = Vec::new();
                 for &(p, k) in terms.iter() {
                     let p = self.subst(p, from, to);
-                    let next = self.size_scale(k, p).and_then(|t| {
-                        if first {
-                            Some(t)
-                        } else {
-                            self.size_add(sum, t)
-                        }
-                    });
-                    let Some(next) = next else {
+                    let Some((pc, pterms)) = self.size_parts(p) else {
                         return Ty::ERROR;
                     };
-                    sum = next;
-                    first = false;
+                    let Some(scaled_c) = pc.checked_mul(k) else {
+                        return Ty::ERROR;
+                    };
+                    let Some(next_c) = total_c.checked_add(scaled_c) else {
+                        return Ty::ERROR;
+                    };
+                    total_c = next_c;
+                    for (tp, tk) in pterms {
+                        let Some(scaled_k) = tk.checked_mul(k) else {
+                            return Ty::ERROR;
+                        };
+                        acc_terms.push((tp, scaled_k));
+                    }
                 }
                 // A size made negative is found by the ownership checker (N024).
-                let Some((c, terms)) = self.size_parts(sum) else {
-                    return Ty::ERROR;
-                };
-                match c.checked_add(constant) {
-                    Some(c) => self.size_sum(c, terms).unwrap_or(Ty::ERROR),
-                    None => Ty::ERROR,
+                self.size_sum(total_c, acc_terms).unwrap_or(Ty::ERROR)
+            }
+            TyKind::SizeOp { mul, lhs, rhs } => {
+                let lhs = self.subst(lhs, from, to);
+                let rhs = self.subst(rhs, from, to);
+                if mul {
+                    self.size_mul(lhs, rhs).unwrap_or(Ty::ERROR)
+                } else {
+                    self.size_div(lhs, rhs).unwrap_or(Ty::ERROR)
                 }
             }
             TyKind::Distribution(elem) => {
@@ -1006,6 +1146,21 @@ impl Types {
                         .zip(ta.iter())
                         .all(|(&p, &t)| self.match_params(p, t, params, found))
             }
+            (
+                TyKind::SizeOp {
+                    mul: a,
+                    lhs: la,
+                    rhs: ra,
+                },
+                TyKind::SizeOp {
+                    mul: b,
+                    lhs: lb,
+                    rhs: rb,
+                },
+            ) if a == b => {
+                self.match_params(*la, *lb, params, found)
+                    && self.match_params(*ra, *rb, params, found)
+            }
             (TyKind::Struct(a), TyKind::Struct(b)) => {
                 let (da, db) = (&self.structs[a.index()], &self.structs[b.index()]);
                 da.template.unwrap_or(*a) == db.template.unwrap_or(*b)
@@ -1031,7 +1186,7 @@ impl Types {
             TyKind::Array(elem, _) | TyKind::Distribution(elem) | TyKind::Vec(elem) => {
                 self.has_params(*elem)
             }
-            TyKind::SizedArray(..) | TyKind::SizeSum { .. } => true,
+            TyKind::SizedArray(..) | TyKind::SizeSum { .. } | TyKind::SizeOp { .. } => true,
             TyKind::Ref { inner, .. } => self.has_params(*inner),
             TyKind::Struct(id) => self.structs[id.index()]
                 .args
@@ -1094,6 +1249,10 @@ impl Types {
                 for &(p, _) in terms.iter() {
                     self.collect_params(p, found);
                 }
+            }
+            &TyKind::SizeOp { lhs, rhs, .. } => {
+                self.collect_params(lhs, found);
+                self.collect_params(rhs, found);
             }
             &TyKind::Ref { inner, .. } => self.collect_params(inner, found),
             TyKind::Assoc { base, args, .. } => {
@@ -1362,6 +1521,41 @@ impl Types {
         }
     }
 
+    /// Which [`FnKind`] trait `trait_index` is, if it is `FnOnce`, `FnMut`, or `Fn`.
+    pub fn fn_trait_kind(&self, trait_index: u32) -> Option<FnKind> {
+        if self.fn_traits[FnKind::FnOnce as usize] == Some(trait_index) {
+            Some(FnKind::FnOnce)
+        } else if self.fn_traits[FnKind::FnMut as usize] == Some(trait_index) {
+            Some(FnKind::FnMut)
+        } else if self.fn_traits[FnKind::Fn as usize] == Some(trait_index) {
+            Some(FnKind::Fn)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `ty` is a built-in scalar target for `From` conversions (`spec/types.md` §4).
+    pub fn is_builtin_convertible(&self, ty: Ty) -> bool {
+        ty.is_number() || ty.is_complex() || matches!(ty, Ty::BIT | Ty::BOOL)
+    }
+
+    /// Whether `target` implements `std::convert::From<from>` via Noev's built-in lossless
+    /// conversions (`spec/types.md` §4).
+    pub fn builtin_from(&self, trait_index: u32, target: Ty, args: Option<&[Ty]>) -> bool {
+        if Some(trait_index) != self.from_trait || !self.is_builtin_convertible(target) {
+            return false;
+        }
+        match args {
+            Some(&[from]) => {
+                !self.is_wildcard(from)
+                    && !self.is_wildcard(target)
+                    && crate::prelude::converts(self, from, target)
+            }
+            Some(_) => false,
+            None => true,
+        }
+    }
+
     /// Whether `ty` is a built-in type with operators of its own: a number, a complex
     /// number, `Bit`, `Bool` or `Observable`.
     fn is_builtin_value(&self, ty: Ty) -> bool {
@@ -1468,14 +1662,32 @@ impl Types {
             }
             TyKind::Size(n) => n.to_string(),
             TyKind::SizeSum { constant, terms } => {
-                let parts: Vec<String> = terms
-                    .iter()
-                    .map(|&(p, k)| match k {
-                        1 => self.display(p, ast),
-                        _ => format!("{k} * {}", self.display(p, ast)),
-                    })
-                    .collect();
-                let mut text = parts.join(" + ");
+                let mut ordered: Vec<(Ty, i64)> = terms.to_vec();
+                ordered.sort_by_key(|&(_, k)| k < 0);
+                let mut text = String::new();
+                for (i, &(p, k)) in ordered.iter().enumerate() {
+                    let pname = self.display(p, ast);
+                    let mag = k.unsigned_abs();
+                    if i == 0 {
+                        if k == 1 {
+                            text.push_str(&pname);
+                        } else if k == -1 {
+                            text.push_str(&format!("-{pname}"));
+                        } else if k > 0 {
+                            text.push_str(&format!("{mag} * {pname}"));
+                        } else {
+                            text.push_str(&format!("-{mag} * {pname}"));
+                        }
+                    } else if k == 1 {
+                        text.push_str(&format!(" + {pname}"));
+                    } else if k == -1 {
+                        text.push_str(&format!(" - {pname}"));
+                    } else if k > 0 {
+                        text.push_str(&format!(" + {mag} * {pname}"));
+                    } else {
+                        text.push_str(&format!(" - {mag} * {pname}"));
+                    }
+                }
                 match constant.cmp(&0) {
                     std::cmp::Ordering::Greater => text.push_str(&format!(" + {constant}")),
                     std::cmp::Ordering::Less => {
@@ -1484,6 +1696,18 @@ impl Types {
                     std::cmp::Ordering::Equal => {}
                 }
                 text
+            }
+            TyKind::SizeOp { mul, lhs, rhs } => {
+                let fmt = |t: Ty| {
+                    let s = self.display(t, ast);
+                    if matches!(self.kind(t), TyKind::SizeSum { .. }) {
+                        format!("({s})")
+                    } else {
+                        s
+                    }
+                };
+                let op = if *mul { "*" } else { "/" };
+                format!("{} {op} {}", fmt(*lhs), fmt(*rhs))
             }
             TyKind::Distribution(elem) => format!("Distribution<{}>", self.display(*elem, ast)),
             TyKind::Vec(elem) => format!("Vec<{}>", self.display(*elem, ast)),

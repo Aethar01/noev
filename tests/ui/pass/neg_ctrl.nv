@@ -1,0 +1,12 @@
+// Valid negative quantum controls.
+rev fn c0x(a: ref Qubit, b: mut Qubit) {
+    ctrl !a { b.x() }
+}
+
+fn ok() -> (Bit, Bit, Bit) {
+    let a = |0>
+    let b = |1>
+    let c = |0>
+    ctrl !a, b { c.x() }
+    (mv a.measure(), mv b.measure(), mv c.measure())
+}

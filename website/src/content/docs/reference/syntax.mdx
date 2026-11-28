@@ -26,11 +26,11 @@ Usable as ordinary variable names everywhere outside their grammatical position:
 | `rev` | Reversible function contract | `rev fn oracle(q: mut Qubit)` |
 | `circuit` | Circuit-compilation contract | `circuit fn bell() -> (Bit, Bit)` |
 | `test` | Test item declaration | `test fn t()`, `test(fail = "msg") fn f()` |
-| `adj` | Invert a reversible call | `adj q.s()`, `adj prepare(r)` |
-| `ctrl` | Quantum-controlled block | `ctrl a, b { c.x() }` |
+| `adj` | Invert a reversible call or block | `adj q.s()`, `adj { q.h(); q.s() }` |
+| `ctrl` | Quantum-controlled block (`!a` for `\|0>` control) | `ctrl !a, b { c.x() }` |
 | `with` / `do` | Compute, use read-only, uncompute | `with { let anc = \|0>; … } do { … }` |
 | `within` | Expectation/amplitude standard error | `<ψ\| H \|ψ> within 0.005` |
-| `const` | Generic size parameter | `fn qft<const N: Int>(r: mut [Qubit; N])` |
+| `const` | Top-level constant or generic size parameter | `const N: Int = 4`, `fn qft<const N: Int>(…)` |
 | `where` | Trait bound clause | `fn f<T>(x: T) where T: Copy` |
 | `pkg`, `super` | Module path roots | `use pkg::ansatz::layer` |
 

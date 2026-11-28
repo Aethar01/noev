@@ -17,6 +17,8 @@ use noev_syntax::{Diagnostic, FxHashMap, Span, Symbol};
 pub enum Binding {
     /// A function.
     Fn(FnId),
+    /// A module-level constant (`const NAME: Type = expr`).
+    Const(ItemId),
     /// A struct, enum, type alias or trait.
     Item(ItemId),
     /// A module.
@@ -650,6 +652,16 @@ impl Resolver<'_> {
                             span: name_span,
                         };
                         self.insert(id, Ns::Type, name, entry, "the type");
+                    }
+                    ItemKind::Const {
+                        name, name_span, ..
+                    } => {
+                        let entry = Entry {
+                            binding: Binding::Const(item),
+                            visible,
+                            span: name_span,
+                        };
+                        self.insert(id, Ns::Value, name, entry, "the constant");
                     }
                     ItemKind::Trait {
                         name,

@@ -1,6 +1,8 @@
 //! The `noev` command-line interface.
 
+mod doc;
 mod lsp;
+mod repl;
 mod report;
 
 use noev::package;
@@ -170,6 +172,73 @@ enum Command {
     /// Start the language server, for editors (speaks LSP on standard input and output)
     Lsp,
 
+    /// Create a new Noev package in a new directory
+    New {
+        /// Package name (and directory to create)
+        name: String,
+
+        /// Create a library package (`src/lib.nv`) instead of an executable (`src/main.nv`)
+        #[arg(long)]
+        lib: bool,
+    },
+
+    /// Initialise a Noev package in an existing directory
+    Init {
+        /// Directory to initialise (default: current directory)
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// Create a library package (`src/lib.nv`) instead of an executable (`src/main.nv`)
+        #[arg(long)]
+        lib: bool,
+    },
+
+    /// Print source with inferred `rev` modifiers and implicit `ref`/`mut` lends made explicit
+    Expand {
+        /// The `.nv` file or package directory to expand
+        #[arg(default_value = ".")]
+        file: PathBuf,
+
+        #[command(flatten)]
+        messages: MessageOptions,
+    },
+
+    /// Format `.nv` source files in place (or verify formatting with `--check`)
+    Fmt {
+        /// Check formatting without modifying files; exit non-zero if any file would change
+        #[arg(long)]
+        check: bool,
+
+        /// `.nv` files or directories to format (defaults to `.`)
+        paths: Vec<PathBuf>,
+    },
+
+    /// Generate Markdown or HTML documentation from `///` doc comments
+    Doc {
+        /// The `.nv` file or package directory to document
+        #[arg(default_value = ".")]
+        file: PathBuf,
+
+        /// Output directory (`index.html` / `index.md`); prints to stdout when omitted
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Output format (`markdown` or `html`)
+        #[arg(long, value_enum, default_value_t = DocFormatChoice::Markdown)]
+        format: DocFormatChoice,
+    },
+
+    /// Start an interactive Noev Read-Eval-Print Loop
+    Repl {
+        /// Seed for the simulator's random numbers
+        #[arg(long, value_name = "N")]
+        seed: Option<u64>,
+
+        /// Execution backend (`ketrs` or `export`)
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
+    },
+
     /// Save a program's circuits without running anything quantum (the same as
     /// `run --backend=export`)
     Export {
@@ -220,6 +289,14 @@ enum ExportFormat {
     Qir,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum DocFormatChoice {
+    /// GitHub-flavored Markdown
+    Markdown,
+    /// Standalone HTML page
+    Html,
+}
+
 #[derive(clap::Args)]
 struct MessageOptions {
     /// How to print errors and warnings
@@ -233,6 +310,8 @@ enum MessageFormat {
     Human,
     /// One line per diagnostic: `FILE:LINE:COLUMN: error[CODE]: message`
     Short,
+    /// One JSON object per diagnostic (NDJSON) on stderr
+    Json,
 }
 
 #[derive(Clone, clap::Args)]
@@ -288,6 +367,10 @@ struct OptOptions {
         help_heading = "Codegen Options"
     )]
     llvm_passes: Option<String>,
+
+    /// Emit DWARF debug metadata / source locations (`-g`, `--debug`)
+    #[arg(short = 'g', long = "debug", help_heading = "Codegen Options")]
+    debug: bool,
 
     /// Forward a native CLI flag to LLVM (repeatable)
     #[arg(
@@ -459,6 +542,49 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Command::New { name, lib } => {
+            scaffold_package(&PathBuf::from(&name), Some(&name), lib, true)
+        }
+        Command::Init { path, lib } => scaffold_package(&path, None, lib, false),
+        Command::Expand { file, messages } => {
+            match front_end(&file, None, TargetCheck::None, messages.message_format) {
+                Ok(checked) => {
+                    expand_source(&checked);
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Fmt { check, paths } => run_fmt(check, &paths),
+        Command::Doc {
+            file,
+            output,
+            format,
+        } => {
+            let loaded = match package::load(&file) {
+                Ok(l) => l,
+                Err(error) => {
+                    anstream::eprintln!("{ERROR}error:{ERROR:#} {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let fmt = match format {
+                DocFormatChoice::Markdown => doc::DocFormat::Markdown,
+                DocFormatChoice::Html => doc::DocFormat::Html,
+            };
+            match doc::write_docs(&loaded.sources, &loaded.ast, fmt, output.as_deref()) {
+                Ok(Some(path)) => {
+                    anstream::eprintln!("{NOTE}Generated{NOTE:#} {}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Ok(None) => ExitCode::SUCCESS,
+                Err(error) => {
+                    anstream::eprintln!("{ERROR}error:{ERROR:#} {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Command::Repl { seed, backend } => repl::run(seed, backend.as_deref()),
         Command::Export {
             file,
             output,
@@ -900,6 +1026,7 @@ fn codegen_options(
             noev_codegen::RuntimeAbi::Noev
         },
         test_harness,
+        debug_info: opt.debug,
     }
 }
 
@@ -1995,4 +2122,328 @@ fn run_tests_compiled(
         "{ERROR}error:{ERROR:#} `noev` was built without a native code generator (`cranelift` or `llvm`)"
     );
     ExitCode::from(2)
+}
+
+fn scaffold_package(
+    dir: &Path,
+    explicit_name: Option<&str>,
+    lib: bool,
+    create_dir: bool,
+) -> ExitCode {
+    let raw_name = match explicit_name {
+        Some(n) => n.to_string(),
+        None => {
+            let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            match abs.file_name().and_then(|s| s.to_str()) {
+                Some(n) if !n.is_empty() => n.to_string(),
+                _ => {
+                    anstream::eprintln!(
+                        "{ERROR}error:{ERROR:#} cannot infer package name from `{}`",
+                        dir.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            }
+        }
+    };
+    let pkg_name: String = raw_name
+        .chars()
+        .map(|c| if c == '-' { '_' } else { c })
+        .collect();
+    let valid = !pkg_name.is_empty()
+        && pkg_name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && pkg_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && pkg_name != "_"
+        && noev_syntax::TokenKind::keyword(pkg_name.as_bytes()).is_none()
+        && !matches!(pkg_name.as_str(), "pkg" | "super" | "std" | "core");
+    if !valid {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} `{raw_name}` is not a valid package name (use a non-keyword Noev identifier)"
+        );
+        return ExitCode::from(1);
+    }
+
+    if create_dir {
+        if dir.exists() {
+            anstream::eprintln!(
+                "{ERROR}error:{ERROR:#} directory `{}` already exists",
+                dir.display()
+            );
+            return ExitCode::from(1);
+        }
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            anstream::eprintln!(
+                "{ERROR}error:{ERROR:#} cannot create `{}`: {e}",
+                dir.display()
+            );
+            return ExitCode::from(1);
+        }
+    } else if !dir.exists()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} cannot create `{}`: {e}",
+            dir.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let manifest_path = dir.join("noev.toml");
+    if manifest_path.exists() {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} `{}` already exists",
+            manifest_path.display()
+        );
+        return ExitCode::from(1);
+    }
+    let src_dir = dir.join("src");
+    let conflicting_entry = src_dir.join(if lib { "main.nv" } else { "lib.nv" });
+    if conflicting_entry.exists() {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} `{}` already exists (a package cannot have both `src/main.nv` and `src/lib.nv`)",
+            conflicting_entry.display()
+        );
+        return ExitCode::from(1);
+    }
+    if let Err(e) = std::fs::create_dir_all(&src_dir) {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} cannot create `{}`: {e}",
+            src_dir.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let manifest =
+        format!("[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
+    if let Err(e) = std::fs::write(&manifest_path, manifest) {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} cannot write `{}`: {e}",
+            manifest_path.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let (entry_name, entry_body) = if lib {
+        (
+            "lib.nv",
+            "/// Prepares a Bell pair |Φ+⟩ = (|00⟩ + |11⟩) / √2.\npub rev fn entangle(a: mut Qubit, b: mut Qubit) {\n    a.h()\n    ctrl a { b.x() }\n}\n\ntest fn bell_pair() {\n    let a = |0>\n    let b = |0>\n    entangle(mut a, mut b)\n    let (x, y) = (mv a.measure(), mv b.measure())\n    assert x == y\n}\n",
+        )
+    } else {
+        (
+            "main.nv",
+            "fn bell() -> (Bit, Bit) {\n    let a = |0>\n    let b = |0>\n    a.h()\n    ctrl a { b.x() }\n    (mv a.measure(), mv b.measure())\n}\n\nfn main() {\n    let dist = sample 1000 { bell() }\n    print(dist)\n}\n",
+        )
+    };
+    let entry_path = src_dir.join(entry_name);
+    if !entry_path.exists()
+        && let Err(e) = std::fs::write(&entry_path, entry_body)
+    {
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} cannot write `{}`: {e}",
+            entry_path.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let gitignore_path = dir.join(".gitignore");
+    if !gitignore_path.exists() {
+        let _ = std::fs::write(&gitignore_path, "/target\n*.o\n");
+    }
+
+    let kind = if lib { "library" } else { "binary" };
+    anstream::eprintln!(
+        "{NOTE}Created{NOTE:#} {kind} package `{pkg_name}` in `{}`",
+        dir.display()
+    );
+    ExitCode::SUCCESS
+}
+
+fn expand_source(checked: &Checked) {
+    use noev_syntax::Span;
+    use noev_syntax::ast::{ExprId, ExprKind, ExternKind, TestKind};
+    use std::collections::HashSet;
+
+    let rev_info = noev_sema::ownership::reversibility(&checked.ast, &checked.typed);
+    let mut call_args = HashSet::new();
+    for expr in checked.ast.all_exprs() {
+        match expr.kind {
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+                for &a in checked.ast.list(args) {
+                    call_args.insert(a);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let files: Vec<_> = checked
+        .sources
+        .files()
+        .iter()
+        .filter(|f| f.name.ends_with(".nv"))
+        .collect();
+    let multi = files.len() > 1;
+    for file in files {
+        let file_start = file.start;
+        let file_end = file.start + file.text.len() as u32;
+        let in_file = |s: Span| s != Span::default() && s.start >= file_start && s.end <= file_end;
+        let tokens = noev_syntax::lex_at(&file.text, file_start).tokens;
+
+        let mut edits: Vec<(usize, &'static str)> = Vec::new();
+
+        // 1. Inferred `rev` modifiers on functions not already marked `rev`.
+        for (idx, decl) in checked.ast.all_fns().iter().enumerate() {
+            if decl.body.is_none()
+                || decl.is_rev
+                || decl.is_circuit
+                || decl.test != TestKind::None
+                || decl.extern_kind != ExternKind::None
+                || checked.ast.name(decl.name) == "main"
+                || !in_file(decl.span)
+                || !in_file(decl.name_span)
+            {
+                continue;
+            }
+            if rev_info.get(idx).is_some_and(|r| r.is_none())
+                && let Some(fn_tok) = tokens.iter().find(|t| {
+                    t.kind == noev_syntax::TokenKind::Fn
+                        && t.span.start >= decl.span.start
+                        && t.span.end <= decl.name_span.start
+                })
+            {
+                edits.push(((fn_tok.span.start - file_start) as usize, "rev "));
+            }
+        }
+
+        // 2. Implicit `ref`/`mut` lends on place-expression call arguments.
+        for (idx, adj) in checked.typed.adjust.iter().enumerate() {
+            let noev_sema::check::Adjust::Lend { mutable } = *adj else {
+                continue;
+            };
+            let expr_id = ExprId::from_index(idx);
+            if !call_args.contains(&expr_id) {
+                continue;
+            }
+            let expr = checked.ast.expr(expr_id);
+            if !in_file(expr.span) {
+                continue;
+            }
+            if !matches!(
+                expr.kind,
+                ExprKind::Name(_)
+                    | ExprKind::Field { .. }
+                    | ExprKind::TupleIndex { .. }
+                    | ExprKind::Index { .. }
+            ) {
+                continue;
+            }
+            let pos = (expr.span.start - file_start) as usize;
+            edits.push((pos, if mutable { "mut " } else { "ref " }));
+        }
+
+        edits.sort_by_key(|a| std::cmp::Reverse(a.0));
+        edits.dedup_by_key(|e| e.0);
+
+        let mut out = file.text.clone();
+        for (pos, text) in edits {
+            out.insert_str(pos, text);
+        }
+        if multi {
+            println!("// === {} ===", file.name);
+        }
+        print!("{out}");
+        if !out.ends_with('\n') {
+            println!();
+        }
+    }
+}
+
+fn collect_nv_files(root: &Path, out: &mut Vec<PathBuf>) {
+    if root.is_file() {
+        if root.extension().and_then(|e| e.to_str()) == Some("nv") {
+            out.push(root.to_path_buf());
+        }
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    children.sort();
+    for path in children {
+        if path.is_dir() {
+            let skip = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, ".git" | "target" | "node_modules"));
+            if !skip {
+                collect_nv_files(&path, out);
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("nv") {
+            out.push(path);
+        }
+    }
+}
+
+fn run_fmt(check: bool, paths: &[PathBuf]) -> ExitCode {
+    let mut files = Vec::new();
+    if paths.is_empty() {
+        collect_nv_files(Path::new("."), &mut files);
+    } else {
+        for p in paths {
+            if !p.exists() {
+                anstream::eprintln!("{ERROR}error:{ERROR:#} `{}` does not exist", p.display());
+                return ExitCode::from(1);
+            }
+            collect_nv_files(p, &mut files);
+        }
+    }
+    let mut needs_fmt = false;
+    let mut had_error = false;
+    for path in files {
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                anstream::eprintln!(
+                    "{ERROR}error:{ERROR:#} cannot read `{}`: {e}",
+                    path.display()
+                );
+                had_error = true;
+                continue;
+            }
+        };
+        let formatted = match noev::fmt::format_source(&src) {
+            Ok(f) => f,
+            Err(e) => {
+                anstream::eprintln!(
+                    "{ERROR}error:{ERROR:#} cannot format `{}`: {e}",
+                    path.display()
+                );
+                had_error = true;
+                continue;
+            }
+        };
+        if formatted != src {
+            if check {
+                anstream::eprintln!("Diff in {}", path.display());
+                needs_fmt = true;
+            } else if let Err(e) = std::fs::write(&path, formatted) {
+                anstream::eprintln!(
+                    "{ERROR}error:{ERROR:#} cannot write `{}`: {e}",
+                    path.display()
+                );
+                had_error = true;
+            }
+        }
+    }
+    if had_error || (check && needs_fmt) {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }

@@ -1,0 +1,7 @@
+// `break` out of a `loop` must still consume loop-local qubits (N003).
+fn leak_on_break() {
+    loop {
+        let q = |+>
+        break //~ N003
+    }
+}

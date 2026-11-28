@@ -16,6 +16,9 @@ pub enum Builtin {
     Gate(Gate),
     /// `measure`, on a qubit or an array of qubits.
     Measure,
+    /// `measure_reset`, on a qubit or an array of qubits: measure in Z and reset to \|0⟩
+    /// without consuming.
+    MeasureReset,
     /// `measure_in(basis)`, on a qubit or an array of qubits. Standard library: a rotation
     /// into the Z basis, then `measure`.
     MeasureIn,
@@ -43,6 +46,10 @@ pub enum Builtin {
     Dist(DistMethod),
     /// `amplitudes(r)`: a register's amplitudes, on a simulator (`spec/std.md` §2).
     Amplitudes,
+    /// `split::<K>(a)`: splits `[T; N]` into `([T; K], [T; N - K])` (`spec/ownership.md` §10).
+    Split,
+    /// `concat(a, b)` / `a.concat(b)`: joins `[T; N]` and `[T; M]` into `[T; N + M]`.
+    Concat,
     /// `print(…)` (`stderr: false`) or `eprint(…)` (`stderr: true`). Standard library.
     Print {
         /// Whether it writes to standard error.
@@ -93,6 +100,7 @@ pub enum StdOp {
     StrRepeat = 37,
     StrJoin = 38,
     StrConcat = 39,
+    StrChars = 48,
     // std::io
     IoStdout = 40,
     IoStderr = 41,
@@ -166,6 +174,7 @@ impl StdOp {
             37 => StrRepeat,
             38 => StrJoin,
             39 => StrConcat,
+            48 => StrChars,
             40 => IoStdout,
             41 => IoStderr,
             42 => IoStdin,
@@ -202,7 +211,43 @@ impl StdOp {
 
     /// Whether the operation is pure classical (allowed in reversible contexts).
     pub fn reversible(self) -> bool {
-        (self as u32) < 40
+        use StdOp::*;
+        matches!(
+            self,
+            VecNew
+                | VecWithCapacity
+                | VecLen
+                | VecIsEmpty
+                | VecGet
+                | VecIndex
+                | VecPush
+                | VecPop
+                | VecSet
+                | VecClear
+                | VecExtend
+                | VecClone
+                | StrLen
+                | StrIsEmpty
+                | StrContains
+                | StrStartsWith
+                | StrEndsWith
+                | StrFind
+                | StrTrim
+                | StrReplace
+                | StrSubstring
+                | StrToUpper
+                | StrToLower
+                | StrRepeat
+                | StrSplit
+                | StrLines
+                | StrChars
+                | StrJoin
+                | StrAsBytes
+                | StrFromUtf8
+                | StrParseInt
+                | StrParseFloat
+                | StrConcat
+        )
     }
 
     /// Whether this operation performs OS/IO side effects (disallowed in recorded circuits).
@@ -246,6 +291,7 @@ impl StdOp {
             StrRepeat => "String::repeat",
             StrJoin => "String::join",
             StrConcat => "String::concat",
+            StrChars => "String::chars",
             IoStdout => "std::io::stdout",
             IoStderr => "std::io::stderr",
             IoStdin => "std::io::stdin",
@@ -288,6 +334,7 @@ impl Builtin {
             _ => !matches!(
                 self,
                 Builtin::Measure
+                    | Builtin::MeasureReset
                     | Builtin::MeasureIn
                     | Builtin::Reset
                     | Builtin::Discard
@@ -308,6 +355,7 @@ impl Builtin {
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Measure => "measure",
+            Builtin::MeasureReset => "measure_reset",
             Builtin::MeasureIn => "measure_in",
             Builtin::Reset => "reset",
             Builtin::Discard => "discard",
@@ -321,6 +369,8 @@ impl Builtin {
             Builtin::Const(_) => "a constant",
             Builtin::Dist(_) => "a distribution method",
             Builtin::Amplitudes => "amplitudes",
+            Builtin::Split => "split",
+            Builtin::Concat => "concat",
             Builtin::Print { stderr: false } => "print",
             Builtin::Print { stderr: true } => "eprint",
             Builtin::Qasm => "qasm",
@@ -340,6 +390,12 @@ pub enum DistMethod {
     Probability,
     /// `most_likely() -> T`
     MostLikely,
+    /// `len() -> Int`: number of distinct outcomes observed.
+    Len,
+    /// `outcomes() -> Vec<(T, Int)>`: `(outcome, count)` pairs, most frequent first.
+    Outcomes,
+    /// `combine(other: Distribution<T>) -> Distribution<T>`: merges shot counts.
+    Combine,
 }
 
 /// The prelude's gates.
@@ -551,6 +607,10 @@ pub fn method(types: &mut Types, base: Ty, name: &str) -> Option<(Builtin, Sig)>
                     Builtin::Measure,
                     Sig::new(Some(OwnKind::Mv), vec![], Ty::BIT, No),
                 ),
+                "measure_reset" => (
+                    Builtin::MeasureReset,
+                    Sig::new(Some(OwnKind::Mut), vec![], Ty::BIT, No),
+                ),
                 "measure_in" => (
                     Builtin::MeasureIn,
                     Sig::new(Some(OwnKind::Mv), vec![types.basis?], Ty::BIT, No),
@@ -586,6 +646,15 @@ pub fn method(types: &mut Types, base: Ty, name: &str) -> Option<(Builtin, Sig)>
             Some((
                 Builtin::Measure,
                 Sig::new(Some(OwnKind::Mv), vec![], bits, No),
+            ))
+        }
+        TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _)
+            if name == "measure_reset" =>
+        {
+            let bits = types.measured(base)?;
+            Some((
+                Builtin::MeasureReset,
+                Sig::new(Some(OwnKind::Mut), vec![], bits, No),
             ))
         }
         TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _) if name == "measure_in" => {
@@ -630,6 +699,13 @@ pub fn method(types: &mut Types, base: Ty, name: &str) -> Option<(Builtin, Sig)>
                 "count" => (DistMethod::Count, vec![elem], Ty::INT),
                 "probability" => (DistMethod::Probability, vec![elem], Ty::FLOAT),
                 "most_likely" => (DistMethod::MostLikely, vec![], elem),
+                "len" => (DistMethod::Len, vec![], Ty::INT),
+                "outcomes" => {
+                    let pair = types.intern(TyKind::Tuple(Box::new([elem, Ty::INT])));
+                    let vec_pair = types.vec_ty(pair);
+                    (DistMethod::Outcomes, vec![], vec_pair)
+                }
+                "combine" => (DistMethod::Combine, vec![base], base),
                 _ => return None,
             };
             Some((
@@ -689,6 +765,10 @@ pub fn function(types: &mut Types, name: &str) -> Option<(Builtin, Sig)> {
         "measure" => (
             Builtin::Measure,
             Sig::new(None, vec![Ty::QUBIT], Ty::BIT, No),
+        ),
+        "measure_reset" => (
+            Builtin::MeasureReset,
+            Sig::new(None, vec![qubit_mut], Ty::BIT, No),
         ),
         "measure_in" => (
             Builtin::MeasureIn,

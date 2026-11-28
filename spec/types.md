@@ -294,8 +294,25 @@ what can happen:
 | Lossy     | A method named for its effect | `f.trunc()`, `f.round()`, `f.floor()`, `f.ceil()` |
 | Can fail  | `T::try_from(x)`              | `u8::try_from(n)`, `i32::try_from(x)`: a `Result<T, String>` |
 
-`Float(n)` is shorthand for `Float::from(n)`. User-defined `From` conversions are reserved
-for a future version.
+`Float(n)` is shorthand for `Float::from(n)`. Programs can define their own lossless
+conversions by implementing `std::convert::From<T>`:
+
+```noev
+use std::convert::From
+
+struct Radians { value: Float }
+
+impl From<Float> for Radians {
+    fn from(value: Float) -> Radians { Radians { value } }
+}
+
+let a = Radians(1.5)         // shorthand for Radians::from(1.5)
+```
+
+Built-in lossless conversions below also satisfy `From<T>`, so `Float::from(n)` works
+directly and generic bounds such as `T: From<Int>` accept both built-in and user-defined
+types. Calling `Target(x)` or `Target::from(x)` resolves through `From` for any type
+(struct, enum, alias, or bounded type parameter) that implements it.
 
 | Conversion                 | Form              | Rule                                  |
 | -------------------------- | ----------------- | ------------------------------------- |
@@ -360,15 +377,16 @@ struct Pair<T, U> {
   value (`for i in 0..N`), and `[|0>; N]` makes an array of that length. Indices into a
   qubit array of length `N` are proven against `N` ([ownership.md](ownership.md) §10), and
   a size parameter is never negative.
-- A size can be computed from size parameters and numbers with `+`, and `*` with a number
-  on one side: `[Qubit; N + 1]`, `[Bit; 2 * N]`, `[Int; N + M]`. As a type argument it goes in
-  braces, so its `+` is not read as part of a type: `Reg<{N + 1}>`. Sizes are compared after
-  normalising, so `1 + N` and `N + 1` are the same, as are `N + N` and `2 * N`.
-- A size can subtract a number, or sizes it adds: `[Qubit; N - 1]`, `N + M - M`, but not
-  `N - M`. Such a size must be at least 0: a signature that has one states it as a
-  requirement, which the function may assume and each call must prove from the sizes it
-  gives and what is known where it is, such as an `assert` (N024,
-  [ownership.md](ownership.md) §10).
+- A size expression can combine numbers, `const` items and size parameters with `+`, `-`,
+  `*` and `/`: `[Qubit; N + 1]`, `[Qubit; N - M]`, `[Qubit; N * M]`, `[Qubit; N / 2]`.
+  As a type argument a compound size expression goes in braces so operators are not read as
+  part of a type: `Reg<{N + 1}>`, `Grid<{R * C}>`. Sizes are compared after normalising, so
+  `1 + N` and `N + 1` are the same, `N + N` and `2 * N` are the same, `M * N` and `N * M`
+  are the same, and `(2 * N) / 2` simplifies to `N`.
+- Any size that subtracts (`[Qubit; N - 1]`, `[Qubit; N - M]`) must be at least 0: a
+  signature that has one states it as a requirement, which the function may assume and each
+  call must prove from the sizes it gives and what is known where it is, such as an `assert`
+  (N024, [ownership.md](ownership.md) §10). Dividing a size by `0` is a compile-time error.
 - A call infers a size parameter from a sum when it is the only one unknown: given
   `[Qubit; 5]` for `[Qubit; N + 1]`, `N` is 4; given `[Bit; 6]` for `[Bit; 2 * N]`, `N` is 3.
   When none fits (`[Bit; 5]` for `2 * N`), the types do not match.
@@ -589,17 +607,56 @@ results of many runs.
 Generic code is **monomorphised**: compiled once for each combination of type and size
 arguments it is used with. Circuits need concrete sizes, a target's checks need exact qubit
 counts, and native code needs concrete types. Types and ownership are checked once, on the
-generic body; circuits are found, and code is generated, for each copy. (For now circuits are
-found once, on the generic body, and a run that calls a trait's function not declared
-`rev fn` through a bound runs shot by shot, since what its `impl`s do is not looked at
-there; a `rev` one cannot measure, so it keeps a run a circuit.)
+generic body; circuits are analysed per monomorphised copy and code is generated for each
+copy, so a generic run that calls a trait function whose concrete `impl` only applies gates
+(without breaking circuit rules) compiles as a circuit rather than running shot by shot.
 
-### Not yet
+### `impl Trait` and closures
 
-Arithmetic in sizes beyond `+`, `*` by a number and subtracting what is added (`N - M`,
-`N * M`, `N / 2`); `From` beyond the
-built-in conversions; `impl Trait` arguments;
-closures; the quantum interfaces `Oracle`, `Ansatz` and `Observable` in the standard library.
+A function parameter type written `impl Bound` (or `impl A + B`) is shorthand for an
+anonymous generic type parameter with those bounds:
+
+```noev
+fn apply(f: impl Fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+```
+
+The prelude provides three function traits, ordered by how they use captured state:
+
+- **`Fn(A, B) -> R`**: callable repeatedly by shared reference (`ref self`); satisfies `FnMut`, `FnOnce`, and `Copy` (cannot own linear values, so it can be copied and dropped freely).
+- **`FnMut(A, B) -> R`**: callable repeatedly by exclusive reference (`mut self`); satisfies `FnOnce` and is affine (cannot own linear values, so it can be dropped freely).
+- **`FnOnce(A, B) -> R`**: callable at least once by value (`mv self`); may own linear values such as `Qubit`.
+
+Omitting `-> R` means `-> ()` (e.g. `impl FnMut(mut Qubit)`).
+
+**Closures** are anonymous functions written `|params| expr`, `|params| -> Ret { … }`,
+`|| expr` (no parameters), or `mv |params| expr` (force moving captured variables into the
+closure):
+
+```noev
+let offset = 10
+let add = |x: Int| x + offset       // captures `offset` by copy; implements Fn(Int) -> Int
+let y = apply(|x| x * 2, 21)        // parameter type `Int` inferred from `apply`'s bound
+```
+
+Each closure has its own anonymous struct type holding its captured environment, and is
+monomorphised with zero runtime overhead:
+
+- Outer copyable variables read inside a closure are captured by copy (`Fn`, `Copy`).
+- Outer variables mutated inside a closure are captured by `mut` (`FnMut`, affine).
+- Outer non-copyable variables only read are captured by `ref` (`Fn`).
+- Variables moved into a closure (by `mv |…|` or moving a linear/affine variable inside the
+  body) are owned by the closure; if a moved linear value is consumed when the closure runs,
+  the closure is linear and implements only `FnOnce` (calling it requires `mv f(…)`, calling
+  it twice is N002, and dropping it uncalled is N003).
+
+### Standard quantum interfaces
+
+`std::quantum` defines the standard quantum algorithm traits `Oracle<const N: Int>`,
+`Ansatz<const N: Int, const P: Int>`, and `Hamiltonian` (which yields an `Observable`),
+together with generic algorithms (`qft`, `iqft`, `grover_diffuse`, `phase_oracle`,
+`grover_search`, `vqe_energy`, and `QInt<const N: Int>`); see [std.md](std.md) §7.
 
 ## 7. Printing and formatting
 

@@ -1,0 +1,15 @@
+// Exhaustive or-patterns and guarded arms with fallback.
+fn ok_or(b: Basis) -> Int {
+    match b {
+        Basis::X | Basis::Y => 1,
+        Basis::Z => 0,
+    }
+}
+
+fn ok_guard(x: Option<Int>) -> Int {
+    match x {
+        Some(n) if n > 10 => n,
+        Some(n) => n + 1,
+        None => 0,
+    }
+}

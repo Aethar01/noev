@@ -1,0 +1,25 @@
+==================
+For-each loop over iterable
+==================
+
+fn main() {
+    for x in items {
+        print(x)
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block
+      (for_expression
+        variable: (identifier)
+        start: (identifier)
+        body: (block
+          (call_expression
+            function: (identifier)
+            arguments: (arguments
+              (identifier))))))))

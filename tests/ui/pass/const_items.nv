@@ -1,0 +1,14 @@
+// Valid module-level `const` items used as values and array sizes.
+const N: Int = 3
+const DOUBLE: Int = 2 * N
+const HALF_PI: Float = Float::PI / 2.0
+
+fn rotate_all(r: mut [Qubit; N]) {
+    for i in 0..N {
+        r[i].ry(HALF_PI)
+    }
+}
+
+fn ok() -> Int {
+    DOUBLE
+}

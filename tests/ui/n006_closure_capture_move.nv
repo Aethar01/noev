@@ -1,0 +1,19 @@
+// N006: a closure's borrow stays active until the closure is last called.
+
+fn qubit_closure_use_after_move() -> Bit {
+    let q = |0>
+    let mut f = || { q.x(); }
+    let b = mv q.measure()          //~ N006
+    f()
+    b
+}
+
+fn classical_closure_write_while_borrowed() -> Int {
+    let mut n = 0
+    let mut f = || { n += 1 }
+    n = 50                          //~ N005
+    f()
+    n
+}
+
+fn main() {}

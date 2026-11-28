@@ -48,6 +48,17 @@ pub struct TestFn {
     pub expect_fail: Option<Option<String>>,
 }
 
+/// One source file's line-start table for debug information.
+#[derive(Clone, Debug)]
+pub struct SourceLineTable {
+    /// The file's path, as diagnostics show it.
+    pub name: String,
+    /// Byte offset of the file's first byte in the compilation's [`noev_syntax::SourceMap`].
+    pub start: u32,
+    /// Relative byte offsets of the start of each 1-based line within the file.
+    pub line_starts: Vec<u32>,
+}
+
 /// A lowered program.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -67,6 +78,29 @@ pub struct Program {
     pub variant_names: Vec<Vec<String>>,
     /// The field names of each enum's variants, for variants with named fields.
     pub variant_fields: Vec<Vec<Vec<String>>>,
+    /// Source file names and line-start tables, for debug info (`-g`).
+    pub source_files: Vec<SourceLineTable>,
+}
+
+impl Program {
+    /// Resolves `span` to `(file_index, 1-based line, 1-based column)`.
+    pub fn location(&self, span: Span) -> Option<(usize, u32, u32)> {
+        if self.source_files.is_empty() || span == Span::default() {
+            return None;
+        }
+        let idx = self
+            .source_files
+            .partition_point(|f| f.start <= span.start)
+            .saturating_sub(1);
+        let file = &self.source_files[idx];
+        let rel = span.start.saturating_sub(file.start);
+        let line_idx = file
+            .line_starts
+            .partition_point(|&s| s <= rel)
+            .saturating_sub(1);
+        let col = rel.saturating_sub(file.line_starts[line_idx]) + 1;
+        Some((idx, (line_idx as u32) + 1, col))
+    }
 }
 
 /// A function's control-flow graph.
@@ -359,12 +393,26 @@ pub enum Stmt {
         /// The qubit.
         qubit: Place,
     },
+    /// Measure a qubit in the Z basis into a `Bit` place and reset it to \|0⟩ without
+    /// consuming it.
+    MeasureReset {
+        /// Where the result goes.
+        dest: Place,
+        /// The qubit.
+        qubit: Place,
+    },
     /// Return a qubit to \|0⟩.
     Reset(Place),
     /// Release a qubit, which must be in \|0⟩.
     Release(Place),
-    /// Add every qubit in these places as controls of the following gates and calls.
-    CtrlPush(Vec<Place>),
+    /// Add every qubit in `controls` as controls of the following gates and calls; qubits in
+    /// `negated` (a subset of `controls`, written `!q`) are flipped with `X` on entry and exit.
+    CtrlPush {
+        /// All control places (positive and negated).
+        controls: Vec<Place>,
+        /// Negated control places (`!place`), controlling on \|0⟩.
+        negated: Vec<Place>,
+    },
     /// Remove the controls added by the matching [`Stmt::CtrlPush`].
     CtrlPop,
     /// Begin a `with` block: record gates and allocated qubits so [`Stmt::WithEnd`] can
@@ -375,6 +423,10 @@ pub enum Stmt {
     /// End the `do` block: invert the recorded `with` gates and release every qubit
     /// allocated in `with`.
     WithEnd,
+    /// Begin an `adj { … }` block: record gates until [`Stmt::AdjEnd`].
+    AdjStart,
+    /// End an `adj { … }` block: replay recorded gates in reverse order, inverted.
+    AdjEnd,
     /// `dest = sample shots { … }`, with the block made into `func`: the distribution of
     /// `func(args)`'s results over `shots` runs, with returned qubits measured at the end of each.
     Sample {
@@ -599,7 +651,8 @@ impl Program {
             | TyKind::Assoc { .. }
             | TyKind::SizedArray(..)
             | TyKind::Size(_)
-            | TyKind::SizeSum { .. } => "{parameter}".into(),
+            | TyKind::SizeSum { .. }
+            | TyKind::SizeOp { .. } => "{parameter}".into(),
         }
     }
 }
@@ -712,16 +765,30 @@ impl Program {
             Stmt::Measure { dest, qubit } => {
                 format!("{} = measure {}", place_text(dest), place_text(qubit))
             }
+            Stmt::MeasureReset { dest, qubit } => {
+                format!("{} = measure_reset {}", place_text(dest), place_text(qubit))
+            }
             Stmt::Reset(place) => format!("reset {}", place_text(place)),
             Stmt::Release(place) => format!("release {}", place_text(place)),
-            Stmt::CtrlPush(places) => {
-                let places: Vec<String> = places.iter().map(place_text).collect();
+            Stmt::CtrlPush { controls, negated } => {
+                let places: Vec<String> = controls
+                    .iter()
+                    .map(|p| {
+                        if negated.contains(p) {
+                            format!("!{}", place_text(p))
+                        } else {
+                            place_text(p)
+                        }
+                    })
+                    .collect();
                 format!("ctrl push {}", places.join(", "))
             }
             Stmt::CtrlPop => "ctrl pop".into(),
             Stmt::WithStart => "with start".into(),
             Stmt::WithDo => "with do".into(),
             Stmt::WithEnd => "with end".into(),
+            Stmt::AdjStart => "adj start".into(),
+            Stmt::AdjEnd => "adj end".into(),
             Stmt::Sample {
                 dest,
                 func,

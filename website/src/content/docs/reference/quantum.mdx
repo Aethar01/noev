@@ -28,8 +28,8 @@ All gates are methods on `Qubit` taking `mut self -> mut Self` for chaining (`q.
 
 Controlled and inverse gates use language constructs rather than separate gate names:
 
-- **Controlled:** `ctrl a { b.x() }` (CNOT), `ctrl a, b { c.x() }` (Toffoli), `ctrl a { f(b) }`
-- **Adjoint:** `adj q.s()`, `adj q.t()`, `adj f(r)`
+- **Controlled:** `ctrl a { b.x() }` (CNOT), `ctrl !a { b.x() }` (zero-controlled X), `ctrl !a, b { c.x() }` (mixed controls), `ctrl a { f(b) }`
+- **Adjoint:** `adj q.s()`, `adj q.t()`, `adj f(r)`, `adj { a.h(); ctrl a { b.x() } }`
 - **Inline OpenQASM:** `unsafe { qasm("sx {a}; cx {a}, {b};") }` (irreversible, `N013`)
 
 ## Measurement, reset, and release
@@ -39,6 +39,8 @@ All measurement and reset operations are irreversible (`N013` in reversible cont
 | Call | Receiver / arg | Return | Notes |
 | --- | --- | --- | --- |
 | `mv q.measure()` | `mv self: Qubit` | `Bit` | Measure in Z basis, consuming `q` |
+| `q.measure_reset()` | `mut self: Qubit` | `Bit` | Measure in Z basis and reset to `\|0>`; `q` stays usable (auto-releases if untouched) |
+| `r.measure_reset()` | `mut self: [Qubit; N]` | `[Bit; N]` | Measure and reset every qubit in `r` to `\|0>` without consuming `r` |
 | `mv r.measure()` | `mv self: [Qubit; N]` | `[Bit; N]` | Measure every qubit in Z basis (via `Measure` trait) |
 | `mv q.measure_in(basis)` | `mv self`, `basis: Basis` | `Bit` / `[Bit; N]` | Measure in `Basis::X`, `Basis::Y`, or `Basis::Z` (`0` = +1, `1` = −1) |
 | `<s\| mv q` / `<prep()\| mv r` | Consumes `q` / `r` | `Bool` | Measurement test against basis labels or a reversible preparation |

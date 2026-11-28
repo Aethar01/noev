@@ -122,7 +122,7 @@ pub fn has_feedback(program: &Program, root: FuncId) -> bool {
 
 /// Forward dataflow pass per function: infers which enum variant a [`PlaceKey`] holds
 /// in each basic block (from `tag = Tag(place); cond = (tag == K); Branch(cond, then, else)`).
-pub fn analyze_enum_variants(func: &Function) -> Vec<HashMap<PlaceKey, u32>> {
+pub fn analyze_enum_variants(program: &Program, func: &Function) -> Vec<HashMap<PlaceKey, u32>> {
     let n = func.blocks.len();
     let mut in_facts: Vec<Option<HashMap<PlaceKey, u32>>> = vec![None; n];
     if n == 0 {
@@ -207,14 +207,19 @@ pub fn analyze_enum_variants(func: &Function) -> Vec<HashMap<PlaceKey, u32>> {
                 ..
             } => {
                 let mut then_facts = facts.clone();
+                let mut else_facts = facts.clone();
                 if let Operand::Copy(p) | Operand::Move(p) = cond
                     && p.proj.is_empty()
                     && let Some((enum_place, v)) = cond_fact.get(&p.local)
                 {
                     then_facts.insert(enum_place.clone(), *v);
+                    // For 2-variant enums (e.g. `Option`, `Result`), `tag != v` implies `tag == 1 - v`.
+                    if enum_variant_count(program, func, enum_place) == Some(2) && *v <= 1 {
+                        else_facts.insert(enum_place.clone(), 1 - *v);
+                    }
                 }
                 push_edge(then.index(), then_facts);
-                push_edge(otherwise.index(), facts);
+                push_edge(otherwise.index(), else_facts);
             }
             Terminator::Return | Terminator::Unreachable => {}
         }
@@ -224,6 +229,40 @@ pub fn analyze_enum_variants(func: &Function) -> Vec<HashMap<PlaceKey, u32>> {
         .into_iter()
         .map(Option::unwrap_or_default)
         .collect()
+}
+
+fn enum_variant_count(program: &Program, func: &Function, key: &PlaceKey) -> Option<usize> {
+    let mut ty = func.locals.get(key.local.index())?.ty;
+    for step in &key.proj {
+        match step {
+            ProjKey::Deref => ty = program.types.deref(ty),
+            ProjKey::Field(idx) => {
+                ty = match program.types.kind(ty) {
+                    TyKind::Tuple(elems) => *elems.get(*idx as usize)?,
+                    TyKind::Struct(s) => {
+                        program.types.structs[s.index()]
+                            .fields
+                            .get(*idx as usize)?
+                            .1
+                    }
+                    _ => return None,
+                };
+            }
+            ProjKey::IndexConst(_) | ProjKey::IndexOther => {
+                ty = match *program.types.kind(ty) {
+                    TyKind::Array(elem, _) => elem,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    let TyKind::Struct(s) = *program.types.kind(program.types.deref(ty)) else {
+        return None;
+    };
+    program.types.structs[s.index()]
+        .variants
+        .as_ref()
+        .map(Vec::len)
 }
 
 /// Computes the concrete [`Ty`] of an [`Operand`] in `func`.

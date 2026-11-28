@@ -13,18 +13,25 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
     PublishDiagnostics,
 };
-use lsp_types::request::{DocumentSymbolRequest, GotoDefinition, HoverRequest, Request as _};
+use lsp_types::request::{
+    CodeActionRequest, Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
+    InlayHintRequest, References, Rename, Request as _, SemanticTokensFullRequest,
+    SignatureHelpRequest, WorkspaceSymbolRequest,
+};
 use lsp_types::{
-    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol,
-    DocumentSymbolResponse, GotoDefinitionResponse, Hover, HoverContents, HoverProviderCapability,
-    InitializeParams, Location, MarkupContent, MarkupKind, NumberOrString, OneOf, Position,
-    PositionEncodingKind, PublishDiagnosticsParams, Range, ServerCapabilities, SymbolKind,
+    CodeActionProviderCapability, CompletionOptions, Diagnostic, DiagnosticRelatedInformation,
+    DiagnosticSeverity, DocumentSymbol, DocumentSymbolResponse, GotoDefinitionResponse, Hover,
+    HoverContents, HoverProviderCapability, InitializeParams, Location, MarkupContent, MarkupKind,
+    NumberOrString, OneOf, Position, PositionEncodingKind, PublishDiagnosticsParams, Range,
+    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions, SymbolKind,
     TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
 };
 use noev_sema::check::{Callee, Res};
 use noev_sema::{Circuits, Ty, TyKind, Typed};
 
 mod docs;
+mod features;
 use noev_syntax::ast::{ExprId, ExprKind, FnId, ItemKind, PatData, PatKind, TypeKind, VariantData};
 use noev_syntax::{Ast, Severity, SourceMap, Span};
 
@@ -49,6 +56,31 @@ pub fn serve() -> Result<(), String> {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
+        workspace_symbol_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(OneOf::Left(true)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![".".into(), ":".into()]),
+            ..CompletionOptions::default()
+        }),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".into(), ",".into()]),
+            ..SignatureHelpOptions::default()
+        }),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+            SemanticTokensOptions {
+                legend: SemanticTokensLegend {
+                    token_types: features::SEMANTIC_TOKEN_TYPES.to_vec(),
+                    token_modifiers: Vec::new(),
+                },
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                range: Some(false),
+                ..SemanticTokensOptions::default()
+            },
+        )),
         ..ServerCapabilities::default()
     };
     let result = serde_json::json!({
@@ -212,6 +244,100 @@ impl Server<'_> {
                     serde_json::to_value(DocumentSymbolResponse::Nested(doc.symbols())).ok()
                 })
             }
+            Completion::METHOD => self.position_request(request, |doc, offset, _| {
+                serde_json::to_value(doc.completions(offset)).ok()
+            }),
+            SignatureHelpRequest::METHOD => self.position_request(request, |doc, offset, _| {
+                serde_json::to_value(doc.signature_help(offset)).ok()
+            }),
+            References::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::ReferenceParams>(request.params).ok();
+                params.and_then(|p| {
+                    let uri = p.text_document_position.text_document.uri;
+                    let (_, doc) = self.documents.get(uri.as_str())?;
+                    let offset = doc.offset(p.text_document_position.position)?;
+                    let locs =
+                        self.collect_references(doc, &uri, offset, p.context.include_declaration);
+                    serde_json::to_value(locs).ok()
+                })
+            }
+            Rename::METHOD => {
+                let params = serde_json::from_value::<lsp_types::RenameParams>(request.params).ok();
+                params.and_then(|p| {
+                    if !features::is_valid_ident(&p.new_name) {
+                        return None;
+                    }
+                    let uri = p.text_document_position.text_document.uri;
+                    let (_, doc) = self.documents.get(uri.as_str())?;
+                    let offset = doc.offset(p.text_document_position.position)?;
+                    let locs = self.collect_references(doc, &uri, offset, true);
+                    if locs.is_empty() {
+                        return None;
+                    }
+                    #[allow(clippy::mutable_key_type)]
+                    let mut changes: HashMap<Uri, Vec<lsp_types::TextEdit>> = HashMap::new();
+                    for loc in locs {
+                        changes
+                            .entry(loc.uri)
+                            .or_default()
+                            .push(lsp_types::TextEdit {
+                                range: loc.range,
+                                new_text: p.new_name.clone(),
+                            });
+                    }
+                    serde_json::to_value(lsp_types::WorkspaceEdit {
+                        changes: Some(changes),
+                        ..lsp_types::WorkspaceEdit::default()
+                    })
+                    .ok()
+                })
+            }
+            CodeActionRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::CodeActionParams>(request.params).ok();
+                params.and_then(|p| {
+                    let uri = p.text_document.uri;
+                    let (_, doc) = self.documents.get(uri.as_str())?;
+                    serde_json::to_value(doc.code_actions(p.range, &uri)).ok()
+                })
+            }
+            InlayHintRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::InlayHintParams>(request.params).ok();
+                params.and_then(|p| {
+                    let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
+                    serde_json::to_value(doc.inlay_hints(p.range)).ok()
+                })
+            }
+            Formatting::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::DocumentFormattingParams>(request.params)
+                        .ok();
+                params.and_then(|p| {
+                    let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
+                    serde_json::to_value(doc.format_edits()?).ok()
+                })
+            }
+            SemanticTokensFullRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::SemanticTokensParams>(request.params).ok();
+                params.and_then(|p| {
+                    let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
+                    serde_json::to_value(doc.semantic_tokens()).ok()
+                })
+            }
+            WorkspaceSymbolRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::WorkspaceSymbolParams>(request.params).ok();
+                params.and_then(|p| {
+                    let mut all = Vec::new();
+                    for (uri, doc) in self.documents.values() {
+                        all.extend(doc.workspace_symbols(uri, &p.query));
+                    }
+                    serde_json::to_value(all).ok()
+                })
+            }
             _ => {
                 self.respond(Response::new_err(
                     id,
@@ -239,6 +365,57 @@ impl Server<'_> {
         let (_, doc) = self.documents.get(uri.as_str())?;
         let offset = doc.offset(params.position)?;
         answer(doc, offset, &uri)
+    }
+
+    /// Collects references across `doc` and any other open documents in the same package.
+    fn collect_references(
+        &self,
+        doc: &Document,
+        uri: &Uri,
+        offset: u32,
+        include_decl: bool,
+    ) -> Vec<Location> {
+        let Some(target_span) = doc.target_decl_span(offset) else {
+            return Vec::new();
+        };
+        let target_name = doc.span_text(target_span).to_string();
+        let target_file = doc.sources.lookup(target_span.start).name.clone();
+        let target_rel_start = target_span.start - doc.sources.lookup(target_span.start).start;
+        let target_rel_end = target_span.end - doc.sources.lookup(target_span.start).start;
+
+        let mut locs = doc.references(offset, include_decl, uri);
+        if let Some(pkg) = &doc.package {
+            for (other_key, (other_uri, other_doc)) in &self.documents {
+                if other_key == uri.as_str() || other_doc.package.as_ref() != Some(pkg) {
+                    continue;
+                }
+                // Find the same target span in `other_doc`'s SourceMap.
+                if let Some(file) = other_doc
+                    .sources
+                    .files()
+                    .iter()
+                    .find(|f| f.name == target_file)
+                {
+                    let other_target =
+                        Span::new(file.start + target_rel_start, file.start + target_rel_end);
+                    locs.extend(other_doc.references_to(
+                        other_target,
+                        &target_name,
+                        include_decl,
+                        other_uri,
+                    ));
+                }
+            }
+        }
+        locs.sort_by(|a, b| {
+            a.uri
+                .as_str()
+                .cmp(b.uri.as_str())
+                .then(a.range.start.line.cmp(&b.range.start.line))
+                .then(a.range.start.character.cmp(&b.range.start.character))
+        });
+        locs.dedup();
+        locs
     }
 
     fn respond(&self, response: Response) {
@@ -384,7 +561,8 @@ impl Document {
             .lines
             .get(position.line as usize + 1)
             .map_or(self.text.len(), |&e| e as usize);
-        let line = &self.text[start..end];
+        let raw_line = &self.text[start..end];
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         let mut units = 0;
         for (i, c) in line.char_indices() {
             if units >= position.character as usize {
@@ -396,7 +574,7 @@ impl Document {
                 c.len_utf16()
             };
         }
-        Some(self.base + end as u32)
+        Some(self.base + (start + line.len()) as u32)
     }
 
     // Diagnostics
@@ -580,7 +758,7 @@ impl Document {
                     }
                     Callee::TryConvert(ty) => return Some(docs::try_convert(&self.show(ty))),
                     Callee::Variant(s, index) => return self.describe_variant(s, index),
-                    Callee::Fn(_) | Callee::FnPtr => {}
+                    Callee::Fn(_) | Callee::FnPtr | Callee::CallFn { .. } => {}
                 }
             }
         }
@@ -590,6 +768,16 @@ impl Document {
             }
             (_, Some(Res::Builtin(b))) => return Some(docs::builtin(b)),
             (_, Some(Res::Variant(s, index))) => return self.describe_variant(s, index),
+            (_, Some(Res::Const(item))) => {
+                if let ItemKind::Const { name, ty, .. } = self.ast.item(item).kind {
+                    let ty_text = self.span_text(self.ast.ty(ty).span);
+                    let code = format!("const {}: {ty_text}", self.ast.name(name));
+                    let doc = self
+                        .doc_comment(self.ast.item(item).span)
+                        .unwrap_or_default();
+                    return Some((code, doc));
+                }
+            }
             (ExprKind::Name(name), _) => {
                 if let Some(found) = self.describe_struct(name) {
                     return Some(found);
@@ -762,6 +950,12 @@ impl Document {
                     let span = ast.ty(ty).span;
                     let named = self.span_text(span);
                     let code = format!("type {} = {named}", ast.name(name));
+                    Some((code, self.doc_comment(item.span).unwrap_or_default()))
+                }
+                ItemKind::Const { name: n, ty, .. } if n == name => {
+                    let span = ast.ty(ty).span;
+                    let ty_text = self.span_text(span);
+                    let code = format!("const {}: {ty_text}", ast.name(name));
                     Some((code, self.doc_comment(item.span).unwrap_or_default()))
                 }
                 _ => None,
@@ -1050,7 +1244,9 @@ impl Document {
 
     /// Whether `span` is in this document's file.
     fn in_file(&self, span: Span) -> bool {
-        self.base <= span.start && span.start <= self.base + self.text.len() as u32
+        span != Span::default()
+            && self.base <= span.start
+            && span.end <= self.base + self.text.len() as u32
     }
 
     /// Where `span` is, in its own file: this document, or another file of the package.
@@ -1129,10 +1325,12 @@ impl Document {
             // A variable, or the name of a struct in a struct literal.
             ExprKind::Path(_) => match self.typed.res.get(expr.index())? {
                 Res::Variant(s, index) => self.variant_span(*s, *index),
+                Res::Const(item) => Some(self.typed.consts.get(item)?.name_span),
                 _ => None,
             },
             ExprKind::Name(name) => match self.typed.res.get(expr.index())? {
                 Res::Local(local) => Some(self.typed.local(*local).span),
+                Res::Const(item) => Some(self.typed.consts.get(item)?.name_span),
                 _ => self.struct_named(name),
             },
             ExprKind::Field { base, name } => {
@@ -1280,6 +1478,23 @@ impl Document {
                             ast.name(name).to_string(),
                             Some(named),
                             SymbolKind::TYPE_PARAMETER,
+                            item.span,
+                            name_span,
+                            None,
+                        ))
+                    }
+                    ItemKind::Const {
+                        name,
+                        name_span,
+                        ty,
+                        ..
+                    } => {
+                        let span = ast.ty(ty).span;
+                        let ty_text = self.span_text(span).to_string();
+                        Some(symbol(
+                            ast.name(name).to_string(),
+                            Some(ty_text),
+                            SymbolKind::CONSTANT,
                             item.span,
                             name_span,
                             None,

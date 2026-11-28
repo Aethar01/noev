@@ -196,6 +196,122 @@ fn hover_definition_and_symbols() {
     client.stop();
 }
 
+#[test]
+fn lsp_extended_features() {
+    let mut client = Client::start();
+    let uri = "file:///tmp/extended.nv";
+    let src = "fn flip(q: mut Qubit) {\n    q.x()\n}\n\nfn main() {\n    let a = |0>\n    flip(a)\n    let b = mv a.measure()\n    print(b)\n}\n";
+    client.open(uri, src);
+    assert!(client.diagnostics().is_empty());
+
+    // 1. Completions on Qubit after `.`
+    let comp = client.at("textDocument/completion", uri, 1, 6);
+    let labels: Vec<&str> = comp
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"h") && labels.contains(&"measure_reset"),
+        "{labels:?}"
+    );
+
+    // 2. Signature help inside `flip(a)`
+    let sig = client.at("textDocument/signatureHelp", uri, 6, 9);
+    let sig_label = sig["signatures"][0]["label"].as_str().unwrap();
+    assert!(sig_label.contains("fn flip(q: mut Qubit)"), "{sig_label}");
+
+    // 3. References & rename of `flip`
+    let refs = client.request(
+        "textDocument/references",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 4 },
+            "context": { "includeDeclaration": true }
+        }),
+    );
+    assert_eq!(refs.as_array().unwrap().len(), 2, "{refs}");
+    let renamed = client.request(
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 4 },
+            "newName": "toggle"
+        }),
+    );
+    assert_eq!(renamed["changes"][uri].as_array().unwrap().len(), 2);
+
+    // 4. Inlay hints (inferred `: Bit`, implicit `mut `, inferred `rev `)
+    let hints = client.request(
+        "textDocument/inlayHint",
+        json!({
+            "textDocument": { "uri": uri },
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 10, "character": 0 } }
+        }),
+    );
+    let hint_labels: Vec<&str> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["label"].as_str())
+        .collect();
+    assert!(hint_labels.contains(&"rev "), "{hint_labels:?}");
+    assert!(hint_labels.contains(&"mut "), "{hint_labels:?}");
+    assert!(
+        hint_labels.iter().any(|l| l.contains("Bit")),
+        "{hint_labels:?}"
+    );
+
+    // 5. Semantic tokens & workspace symbols
+    let sem = client.request(
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    assert!(!sem["data"].as_array().unwrap().is_empty());
+    let wsym = client.request("workspace/symbol", json!({ "query": "fli" }));
+    assert_eq!(wsym[0]["name"], "flip");
+
+    // 6. Code action quick fix on N003
+    let bad_uri = "file:///tmp/bad_action.nv";
+    client.open(bad_uri, "fn main() {\n    let q = |0>\n    q.h()\n}\n");
+    let diags = client.diagnostics();
+    assert_eq!(diags[0]["code"], "N003");
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": bad_uri },
+            "range": diags[0]["range"],
+            "context": { "diagnostics": diags }
+        }),
+    );
+    let titles: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["title"].as_str())
+        .collect();
+    assert!(titles.iter().any(|t| t.contains("Discard")), "{titles:?}");
+
+    // 7. Document formatting
+    let fmt_uri = "file:///tmp/messy_lsp.nv";
+    client.open(fmt_uri, "fn main(){\nlet x=1+2\nprint(x)\n}\n");
+    let _ = client.diagnostics();
+    let edits = client.request(
+        "textDocument/formatting",
+        json!({
+            "textDocument": { "uri": fmt_uri },
+            "options": { "tabSize": 4, "insertSpaces": true }
+        }),
+    );
+    assert_eq!(
+        edits[0]["newText"],
+        "fn main() {\n    let x = 1 + 2\n    print(x)\n}\n"
+    );
+
+    client.stop();
+}
+
 const DOCUMENTED: &str = "/// Flips `q` when `flip` is 1.
 fn correct(q: mut Qubit, flip: Bit) {
     if flip == 1 { q.x() }
@@ -477,5 +593,48 @@ fn files_of_a_package_are_checked_together() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0]["message"], "`prepare` is private");
     assert_eq!(diagnostics[0]["range"]["start"]["line"], 1);
+    client.stop();
+}
+
+#[test]
+fn utf8_completion_and_field_rename_preserve_syntax() {
+    let src = "// State |ψ⟩\nstruct Gate {\n    angle: Float\n}\n\nfn main() {\n    let g = Gate { angle: 1.0 }\n    let x = g.angle\n    print(x)\n}\n";
+    let mut client = Client::start();
+    let uri = "file:///tmp/utf8_rename.nv";
+    client.open(uri, src);
+    assert!(client.diagnostics().is_empty());
+
+    // Completion directly after a non-ASCII UTF-8 character (`⟩`) must not panic.
+    let comp = client.at("textDocument/completion", uri, 0, 12);
+    assert!(comp.is_array(), "{comp}");
+
+    // Renaming struct field `angle` must only replace the identifier, preserving `: Float`.
+    let rename = client.request(
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 2, "character": 5 },
+            "newName": "theta"
+        }),
+    );
+    let edits = rename["changes"][uri].as_array().expect("rename edits");
+    assert!(!edits.is_empty(), "{rename}");
+    let decl_edit = edits
+        .iter()
+        .find(|e| e["range"]["start"]["line"] == 2)
+        .expect("field declaration edit");
+    assert_eq!(decl_edit["range"]["start"]["character"], 4, "{decl_edit}");
+    assert_eq!(decl_edit["range"]["end"]["character"], 9, "{decl_edit}");
+
+    // Invalid identifier for rename (keyword) returns null.
+    let bad_rename = client.request(
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 2, "character": 5 },
+            "newName": "fn"
+        }),
+    );
+    assert!(bad_rename.is_null(), "{bad_rename}");
     client.stop();
 }

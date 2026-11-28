@@ -118,3 +118,48 @@ fn main() {
         "stderr:\n{stderr}"
     );
 }
+
+#[test]
+fn try_in_unannotated_closure_and_split_borrowed_qubits_rejected() {
+    let dir = std::env::temp_dir().join(format!("noev_sema_regressions_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let nv1 = dir.join("closure_try.nv");
+    fs::write(
+        &nv1,
+        "fn get(x: Int) -> Option<Int> { if x > 0 { Some(x) } else { None } }\nfn main() {\n    let f = |a: Int| { let v = get(a)?; v * 2 }\n    let _ = f(1)\n}\n",
+    )
+    .unwrap();
+    let out1 = Command::new(env!("CARGO_BIN_EXE_noev"))
+        .args(["check"])
+        .arg(&nv1)
+        .output()
+        .unwrap();
+    assert!(!out1.status.success());
+    let err1 = String::from_utf8_lossy(&out1.stderr);
+    assert!(
+        err1.contains("`?` inside a closure requires an explicit `Option` or `Result` return type"),
+        "{err1}"
+    );
+
+    let nv2 = dir.join("split_ref.nv");
+    fs::write(
+        &nv2,
+        "fn main() {\n    let r = |00>\n    let (a, b) = split::<1>(ref r)\n    let _ = mv a.measure()\n    let _ = mv b.measure()\n    let _ = mv r.measure()\n}\n",
+    )
+    .unwrap();
+    let out2 = Command::new(env!("CARGO_BIN_EXE_noev"))
+        .args(["check"])
+        .arg(&nv2)
+        .output()
+        .unwrap();
+    assert!(!out2.status.success());
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        err2.contains("`split` takes an owned array, not a reference to non-`Copy` elements"),
+        "{err2}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

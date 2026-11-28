@@ -1,0 +1,42 @@
+use std::quantum::{
+    Ansatz, Hamiltonian, Oracle, QInt, grover_search, iqft, phase_oracle, qft, vqe_energy,
+}
+
+struct MarkTwo {}
+
+impl Oracle<2> for MarkTwo {
+    rev fn apply(ref self, r: mut [Qubit; 2]) {
+        phase_oracle(mut r, [1, 1])
+    }
+}
+
+struct SimpleAnsatz {}
+
+impl Ansatz<1, 1> for SimpleAnsatz {
+    rev fn prepare(ref self, params: [Float; 1], r: mut [Qubit; 1]) {
+        r[0].ry(params[0])
+    }
+}
+
+struct ZHam {}
+
+impl Hamiltonian for ZHam {
+    fn observable(ref self) -> Observable {
+        Z(0)
+    }
+}
+
+fn main() {
+    let mut r = |01>
+    qft(mut r)
+    iqft(mut r)
+    let _ = (mv r).measure()
+    let o = MarkTwo {}
+    let _: [Bit; 2] = grover_search(ref o, 1)
+    let a = SimpleAnsatz {}
+    let h = ZHam {}
+    let _ = vqe_energy::<1, 1, SimpleAnsatz, ZHam>(ref a, [0.0], ref h)
+    let mut qi = QInt::<3>::zero()
+    qi.add_const(2)
+    let _ = (mv qi).measure()
+}

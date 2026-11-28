@@ -220,17 +220,26 @@ fn arithmetic_in_sizes() {
         fn h<const N: Int>(r: ref [Int; N - 1]) -> Int { N }\n\
         fn k(a: [Int; 4]) -> Int { h(ref a) }",
     );
-    assert_eq!(
-        errors("fn f<const N: Int, const M: Int>(r: [Int; N - M]) {}"),
-        ["a size can only subtract a number, or sizes it adds"]
+    // General subtraction (`N - M`), symbolic multiplication (`N * M`), and division (`N / 2`).
+    ok(
+        "fn f<const N: Int, const M: Int>(r: [Int; N - M]) -> [Int; N - M] { r }\n\
+         fn g<const N: Int, const M: Int>(r: [Int; N * M]) -> [Int; M * N] { r }\n\
+         fn h<const N: Int>(r: [Int; (2 * N) / 2]) -> [Int; N] { r }\n\
+         fn half<const N: Int>(r: [Int; N / 2]) -> [Int; N / 2] { r }\n\
+         fn use_all() {\n\
+             let _ = f::<5, 2>([1, 2, 3])\n\
+             let _ = g::<2, 3>([1, 2, 3, 4, 5, 6])\n\
+             let _ = h::<3>([1, 2, 3])\n\
+             let _ = half::<6>([1, 2, 3])\n\
+         }",
     );
     assert_eq!(
         errors("fn f(r: [Int; 1 - 2]) {}"),
         ["this size is negative"]
     );
     assert_eq!(
-        errors("fn f<const N: Int, const M: Int>(r: [Int; N * M]) {}"),
-        ["sizes can only be multiplied by a number"]
+        errors("fn f<const N: Int>(r: [Int; N / 0]) {}"),
+        ["cannot divide a size by 0"]
     );
     assert_eq!(
         errors("fn f<const N: Int>(r: [Int; N + K]) {}"),

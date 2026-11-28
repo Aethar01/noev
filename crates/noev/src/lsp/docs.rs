@@ -14,6 +14,13 @@ pub fn builtin(b: Builtin) -> (String, String) {
             "Measures the qubit in the Z basis and consumes it. On `[Qubit; N]`, measures every \
              qubit and gives `[Bit; N]`.\n\nNot reversible. Also a free function: `measure(mv q)`.",
         ),
+        Builtin::MeasureReset => (
+            "fn measure_reset(mut self) -> Bit",
+            "Measures the qubit in the Z basis and resets it to |0⟩ without consuming it, so it \
+             can be reused (for example in repeated syndrome extraction). On `[Qubit; N]`, \
+             measures and resets every qubit and gives `[Bit; N]`.\n\nNot reversible. Also a free \
+             function: `measure_reset(q)`.",
+        ),
         Builtin::MeasureIn => (
             "fn measure_in(mv self, basis: Basis) -> Bit",
             "Measures the qubit in `Basis::X`, `Basis::Y` or `Basis::Z` and consumes it: 0 for \
@@ -26,6 +33,16 @@ pub fn builtin(b: Builtin) -> (String, String) {
             "For debugging on a simulator: the register's amplitudes, over |00⟩, |01⟩, … as kets \
              read. An error if it is entangled with other qubits, or if the backend cannot see \
              the state. Not reversible; a `sample` that reads amplitudes runs shot by shot.",
+        ),
+        Builtin::Split => (
+            "fn split<const K: Int>(a: [T; N]) -> ([T; K], [T; N - K])",
+            "Splits a fixed-size array (including `[Qubit; N]`) into two disjoint arrays of lengths \
+             `K` and `N - K`. Requires `K <= N` (checked at compile time by N024).",
+        ),
+        Builtin::Concat => (
+            "fn concat(a: [T; N], b: [T; M]) -> [T; N + M]",
+            "Concatenates two fixed-size arrays (including `[Qubit; N]`) into one array of length \
+             `N + M`. Also callable as a method `a.concat(b)`.",
         ),
         Builtin::Reset => (
             "fn reset(mut self) -> mut Self",
@@ -104,6 +121,18 @@ pub fn builtin(b: Builtin) -> (String, String) {
             DistMethod::MostLikely => (
                 "fn most_likely(ref self) -> T",
                 "The most frequent result; the smallest one on a tie.",
+            ),
+            DistMethod::Len => (
+                "fn len(ref self) -> Int",
+                "The number of distinct outcomes observed in the distribution.",
+            ),
+            DistMethod::Outcomes => (
+                "fn outcomes(ref self) -> Vec<(T, Int)>",
+                "Returns all `(outcome, count)` pairs sorted most frequent first.",
+            ),
+            DistMethod::Combine => (
+                "fn combine(ref self, other: Distribution<T>) -> Distribution<T>",
+                "Combines the shot counts of two distributions of the same outcome type.",
             ),
         },
         Builtin::Print { stderr: false } => (

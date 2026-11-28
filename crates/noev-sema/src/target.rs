@@ -78,6 +78,8 @@ pub struct TargetCapabilities {
     pub sample_state: bool,
     /// Allows foreign calls (`extern fn`, `extern "C"`) while qubits are alive.
     pub foreign_while_live: bool,
+    /// Supports real-time classical feedback (branching on measured bits while qubits are live).
+    pub realtime_classical: bool,
 }
 
 impl TargetCapabilities {
@@ -91,6 +93,8 @@ impl TargetCapabilities {
     pub const BIT_SAMPLE_STATE: u32 = 1 << 3;
     /// Bitmask bit for `foreign_while_live`.
     pub const BIT_FOREIGN_WHILE_LIVE: u32 = 1 << 4;
+    /// Bitmask bit indicating `realtime_classical = false` (bit 0 = supported for ABI v1 backwards compatibility).
+    pub const BIT_NO_REALTIME_CLASSICAL: u32 = 1 << 5;
 
     /// Encodes capabilities as a C ABI bitmask.
     pub fn to_bits(self) -> u32 {
@@ -110,6 +114,9 @@ impl TargetCapabilities {
         if self.foreign_while_live {
             bits |= Self::BIT_FOREIGN_WHILE_LIVE;
         }
+        if !self.realtime_classical {
+            bits |= Self::BIT_NO_REALTIME_CLASSICAL;
+        }
         bits
     }
 
@@ -121,6 +128,7 @@ impl TargetCapabilities {
             exact_expectations: (bits & Self::BIT_EXACT_EXPECTATIONS) != 0,
             sample_state: (bits & Self::BIT_SAMPLE_STATE) != 0,
             foreign_while_live: (bits & Self::BIT_FOREIGN_WHILE_LIVE) != 0,
+            realtime_classical: (bits & Self::BIT_NO_REALTIME_CLASSICAL) == 0,
         }
     }
 }
@@ -140,6 +148,8 @@ pub struct TargetSpec {
     pub gates: Option<Vec<String>>,
     /// Optional qubit connectivity pairs `(a, b)` (`None` = all-to-all).
     pub coupling: Option<Vec<(usize, usize)>>,
+    /// Optional real-time bound on loop iterations while qubits are live (`None` = unbounded).
+    pub max_loop_iterations: Option<u64>,
     /// Declared target capabilities.
     pub capabilities: TargetCapabilities,
     /// Optional shared-library path for a plug-in backend.
@@ -156,12 +166,14 @@ impl TargetSpec {
             qubits: Some(30),
             gates: None,
             coupling: None,
+            max_loop_iterations: None,
             capabilities: TargetCapabilities {
                 read_state: true,
                 check_release: true,
                 exact_expectations: true,
                 sample_state: true,
                 foreign_while_live: true,
+                realtime_classical: true,
             },
             plugin: None,
         }
@@ -176,6 +188,7 @@ impl TargetSpec {
             exact_expectations: false,
             sample_state: false,
             foreign_while_live: true,
+            realtime_classical: true,
         };
         let full_sv = TargetCapabilities {
             read_state: true,
@@ -183,6 +196,7 @@ impl TargetSpec {
             exact_expectations: true,
             sample_state: true,
             foreign_while_live: true,
+            realtime_classical: true,
         };
         let (dev_name, level, qubits, capabilities) = match device {
             "sv" | "sv64" => (device, BackendLevel::Both, Some(30), full_sv),
@@ -201,6 +215,7 @@ impl TargetSpec {
             qubits,
             gates: None,
             coupling: None,
+            max_loop_iterations: None,
             capabilities,
             plugin: None,
         })
@@ -227,12 +242,14 @@ impl TargetSpec {
             qubits: None,
             gates: None,
             coupling: None,
+            max_loop_iterations: None,
             capabilities: TargetCapabilities {
                 read_state: false,
                 check_release: false,
                 exact_expectations: false,
                 sample_state: false,
                 foreign_while_live: true,
+                realtime_classical: true,
             },
             plugin: None,
         }
@@ -275,6 +292,9 @@ impl TargetSpec {
                 .collect();
             let _ = writeln!(out, "coupling = [{}]", pairs.join(", "));
         }
+        if let Some(limit) = self.max_loop_iterations {
+            let _ = writeln!(out, "max_loop_iterations = {limit}");
+        }
         if let Some(ref plugin) = self.plugin {
             let _ = writeln!(out, "plugin = {}", escape_toml_str(plugin));
         }
@@ -285,6 +305,7 @@ impl TargetSpec {
         let _ = writeln!(out, "exact_expectations = {}", c.exact_expectations);
         let _ = writeln!(out, "sample_state = {}", c.sample_state);
         let _ = writeln!(out, "foreign_while_live = {}", c.foreign_while_live);
+        let _ = writeln!(out, "realtime_classical = {}", c.realtime_classical);
         out
     }
 
@@ -296,8 +317,12 @@ impl TargetSpec {
         let mut qubits: Option<usize> = None;
         let mut gates: Option<Vec<String>> = None;
         let mut coupling: Option<Vec<(usize, usize)>> = None;
+        let mut max_loop_iterations: Option<u64> = None;
         let mut plugin: Option<String> = None;
-        let mut caps = TargetCapabilities::default();
+        let mut caps = TargetCapabilities {
+            realtime_classical: true,
+            ..TargetCapabilities::default()
+        };
         let mut in_caps = false;
 
         for (lineno, raw) in text.lines().enumerate() {
@@ -324,6 +349,7 @@ impl TargetSpec {
                     "exact_expectations" => caps.exact_expectations = b,
                     "sample_state" => caps.sample_state = b,
                     "foreign_while_live" => caps.foreign_while_live = b,
+                    "realtime_classical" => caps.realtime_classical = b,
                     _ => {}
                 }
             } else {
@@ -355,6 +381,15 @@ impl TargetSpec {
                         })?;
                         qubits = Some(n);
                     }
+                    "max_loop_iterations" => {
+                        let n: u64 = val.parse().map_err(|_| {
+                            format!(
+                                "line {}: expected integer for `max_loop_iterations`",
+                                lineno + 1
+                            )
+                        })?;
+                        max_loop_iterations = Some(n);
+                    }
                     "gates" => {
                         gates = Some(parse_str_array(val).ok_or_else(|| {
                             format!("line {}: expected string array for `gates`", lineno + 1)
@@ -385,6 +420,7 @@ impl TargetSpec {
             qubits,
             gates,
             coupling,
+            max_loop_iterations,
             capabilities: caps,
             plugin,
         })
@@ -673,8 +709,8 @@ impl TargetWalker<'_> {
                 }
             }
             StmtKind::Expr { expr, .. } => self.expr(expr),
-            StmtKind::Return(Some(expr)) => self.expr(expr),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(Some(expr)) | StmtKind::Break(Some(expr)) => self.expr(expr),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
         }
     }
 
@@ -760,6 +796,18 @@ impl TargetWalker<'_> {
                 then,
                 otherwise,
             } => {
+                if self.any_live
+                    && !self.target.capabilities.realtime_classical
+                    && self.expr_mentions_bit(cond)
+                {
+                    self.diags.push(Diagnostic::error(
+                        node.span,
+                        format!(
+                            "real-time classical branching on a measurement result while qubits are live is not supported by target `{}`",
+                            self.target.name
+                        ),
+                    ));
+                }
                 self.expr(cond);
                 self.block(then);
                 if let Some(e) = otherwise {
@@ -767,25 +815,163 @@ impl TargetWalker<'_> {
                 }
             }
             ExprKind::While { cond, body } => {
+                if self.any_live {
+                    if !self.target.capabilities.realtime_classical && self.expr_mentions_bit(cond)
+                    {
+                        self.diags.push(Diagnostic::error(
+                            node.span,
+                            format!(
+                                "real-time classical loop on a measurement result while qubits are live is not supported by target `{}`",
+                                self.target.name
+                            ),
+                        ));
+                    }
+                    if let Some(limit) = self.target.max_loop_iterations {
+                        self.diags.push(Diagnostic::error(
+                            node.span,
+                            format!(
+                                "unbounded `while` loop while qubits are live exceeds target `{}` real-time loop bound ({limit})",
+                                self.target.name
+                            ),
+                        ));
+                    }
+                }
                 self.expr(cond);
                 self.block(body);
             }
+            ExprKind::Loop(body) => {
+                if self.any_live
+                    && let Some(limit) = self.target.max_loop_iterations
+                {
+                    self.diags.push(Diagnostic::error(
+                        node.span,
+                        format!(
+                            "unbounded `loop` while qubits are live exceeds target `{}` real-time loop bound ({limit})",
+                            self.target.name
+                        ),
+                    ));
+                }
+                self.block(body);
+            }
             ExprKind::For {
-                start, end, body, ..
+                start,
+                end,
+                inclusive,
+                body,
+                ..
             } => {
+                if self.any_live
+                    && let Some(limit) = self.target.max_loop_iterations
+                {
+                    if let (Some(a), Some(b)) = (self.const_int(start), self.const_int(end)) {
+                        let span_len = i128::from(b) - i128::from(a);
+                        let iters: u128 = if inclusive {
+                            if span_len >= 0 {
+                                (span_len as u128) + 1
+                            } else {
+                                0
+                            }
+                        } else if span_len > 0 {
+                            span_len as u128
+                        } else {
+                            0
+                        };
+                        if iters > u128::from(limit) {
+                            self.diags.push(Diagnostic::error(
+                                node.span,
+                                format!(
+                                    "loop runs {iters} iterations while qubits are live, exceeding target `{}` limit of {limit}",
+                                    self.target.name
+                                ),
+                            ));
+                        }
+                    } else {
+                        self.diags.push(Diagnostic::error(
+                            node.span,
+                            format!(
+                                "dynamically bounded `for` loop while qubits are live cannot be verified against target `{}` real-time loop bound ({limit})",
+                                self.target.name
+                            ),
+                        ));
+                    }
+                }
                 self.expr(start);
                 self.expr(end);
                 self.block(body);
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                if self.any_live
+                    && let Some(limit) = self.target.max_loop_iterations
+                {
+                    let len = match *self
+                        .typed
+                        .types
+                        .kind(self.typed.types.deref(self.typed.ty(iter)))
+                    {
+                        TyKind::Array(_, n) => Some(n),
+                        _ => None,
+                    };
+                    match len {
+                        Some(n) if n > limit => {
+                            self.diags.push(Diagnostic::error(
+                                node.span,
+                                format!(
+                                    "loop runs {n} iterations while qubits are live, exceeding target `{}` limit of {limit}",
+                                    self.target.name
+                                ),
+                            ));
+                        }
+                        None => {
+                            self.diags.push(Diagnostic::error(
+                                node.span,
+                                format!(
+                                    "dynamically bounded `for` loop while qubits are live cannot be verified against target `{}` real-time loop bound ({limit})",
+                                    self.target.name
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                self.expr(iter);
+                self.block(body);
+            }
             ExprKind::Match { scrutinee, arms } => {
+                if self.any_live
+                    && !self.target.capabilities.realtime_classical
+                    && self.expr_mentions_bit(scrutinee)
+                {
+                    self.diags.push(Diagnostic::error(
+                        node.span,
+                        format!(
+                            "real-time classical `match` on a measurement result while qubits are live is not supported by target `{}`",
+                            self.target.name
+                        ),
+                    ));
+                }
                 self.expr(scrutinee);
                 for arm in self.ast.list(arms) {
+                    if let Some(g) = arm.guard {
+                        if self.any_live
+                            && !self.target.capabilities.realtime_classical
+                            && self.expr_mentions_bit(g)
+                        {
+                            self.diags.push(Diagnostic::error(
+                                self.ast.expr(g).span,
+                                format!(
+                                    "real-time classical guard on a measurement result while qubits are live is not supported by target `{}`",
+                                    self.target.name
+                                ),
+                            ));
+                        }
+                        self.expr(g);
+                    }
                     self.expr(arm.body);
                 }
             }
             ExprKind::Ctrl { controls, body } => {
                 for &c in self.ast.list(controls) {
-                    self.expr(c);
+                    self.expr(c.expr);
                 }
                 self.block(body);
             }
@@ -807,6 +993,8 @@ impl TargetWalker<'_> {
             }
             ExprKind::Unary { operand, .. }
             | ExprKind::Adj(operand)
+            | ExprKind::Try(operand)
+            | ExprKind::Closure { body: operand, .. }
             | ExprKind::Own { place: operand, .. }
             | ExprKind::Field { base: operand, .. }
             | ExprKind::TupleIndex { base: operand, .. } => self.expr(operand),
@@ -844,6 +1032,48 @@ impl TargetWalker<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn const_int(&self, id: ExprId) -> Option<i64> {
+        match self.ast.expr(id).kind {
+            ExprKind::Int(n) => i64::try_from(n).ok(),
+            ExprKind::Unary {
+                op: noev_syntax::ast::UnaryOp::Neg,
+                operand,
+            } => self.const_int(operand).and_then(i64::checked_neg),
+            _ => None,
+        }
+    }
+
+    fn expr_mentions_bit(&self, id: ExprId) -> bool {
+        if self.typed.types.deref(self.typed.ty(id)) == crate::ty::Ty::BIT {
+            return true;
+        }
+        match self.ast.expr(id).kind {
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr_mentions_bit(lhs) || self.expr_mentions_bit(rhs)
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Own { place: operand, .. } => {
+                self.expr_mentions_bit(operand)
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr_mentions_bit(callee)
+                    || self
+                        .ast
+                        .list(args)
+                        .iter()
+                        .any(|&a| self.expr_mentions_bit(a))
+            }
+            ExprKind::MethodCall { receiver, args, .. } => {
+                self.expr_mentions_bit(receiver)
+                    || self
+                        .ast
+                        .list(args)
+                        .iter()
+                        .any(|&a| self.expr_mentions_bit(a))
+            }
+            _ => false,
         }
     }
 
@@ -1002,10 +1232,10 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                         stack_exprs.push(m);
                     }
                 }
-                StmtKind::Expr { expr, .. } | StmtKind::Return(Some(expr)) => {
-                    stack_exprs.push(expr)
-                }
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Expr { expr, .. }
+                | StmtKind::Return(Some(expr))
+                | StmtKind::Break(Some(expr)) => stack_exprs.push(expr),
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             }
         }
         while let Some(e) = stack_exprs.pop() {
@@ -1028,6 +1258,7 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                     if let Some(Callee::Builtin(
                         Builtin::Gate(_)
                         | Builtin::Measure
+                        | Builtin::MeasureReset
                         | Builtin::MeasureIn
                         | Builtin::Reset
                         | Builtin::Discard
@@ -1060,6 +1291,9 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                     stack_exprs.push(cond);
                     stack_blocks.push(body);
                 }
+                ExprKind::Loop(body) => {
+                    stack_blocks.push(body);
+                }
                 ExprKind::For {
                     start, end, body, ..
                 } => {
@@ -1067,9 +1301,16 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                     stack_exprs.push(end);
                     stack_blocks.push(body);
                 }
+                ExprKind::ForEach { iter, body, .. } => {
+                    stack_exprs.push(iter);
+                    stack_blocks.push(body);
+                }
                 ExprKind::Match { scrutinee, arms } => {
                     stack_exprs.push(scrutinee);
                     for arm in ast.list(arms) {
+                        if let Some(g) = arm.guard {
+                            stack_exprs.push(g);
+                        }
                         stack_exprs.push(arm.body);
                     }
                 }
@@ -1094,6 +1335,8 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 }
                 ExprKind::Unary { operand, .. }
                 | ExprKind::Adj(operand)
+                | ExprKind::Try(operand)
+                | ExprKind::Closure { body: operand, .. }
                 | ExprKind::Own { place: operand, .. }
                 | ExprKind::Field { base: operand, .. }
                 | ExprKind::TupleIndex { base: operand, .. } => stack_exprs.push(operand),
@@ -1115,5 +1358,67 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_toml_roundtrips_loop_bound_and_realtime_capability() {
+        let toml = "
+name = \"qpu\"
+level = \"gate\"
+qubits = 5
+max_loop_iterations = 8
+
+[capabilities]
+realtime_classical = false
+";
+        let spec = TargetSpec::from_toml(toml).unwrap();
+        assert_eq!(spec.max_loop_iterations, Some(8));
+        assert!(!spec.capabilities.realtime_classical);
+        let serialized = spec.to_toml();
+        let reparsed = TargetSpec::from_toml(&serialized).unwrap();
+        assert_eq!(reparsed, spec);
+    }
+
+    #[test]
+    fn check_target_enforces_loop_bound_and_realtime_feedback() {
+        let src = "
+fn main() {
+    let q = |0>
+    for i in 0..20 {
+        q.x()
+    }
+    let m = q.measure_reset()
+    if m == 1 {
+        q.x()
+    }
+    let _ = mv q.measure()
+}
+";
+        let parsed = noev_syntax::parse(src);
+        assert!(parsed.diagnostics.is_empty());
+        let (typed, type_diags) = crate::check(&parsed.ast);
+        assert!(type_diags.is_empty(), "{type_diags:?}");
+        let (circuits, _) = crate::check_circuits(&parsed.ast, &typed);
+
+        let mut target = TargetSpec::ketrs();
+        target.max_loop_iterations = Some(10);
+        target.capabilities.realtime_classical = false;
+
+        let diags = check_target(&parsed.ast, &typed, &circuits, &target);
+        assert!(
+            diags.iter().any(|d| d.message.contains("exceeding target")),
+            "{diags:?}"
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("real-time classical branching")),
+            "{diags:?}"
+        );
     }
 }

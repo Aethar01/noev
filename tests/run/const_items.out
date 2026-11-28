@@ -1,0 +1,4 @@
+qubits=4 half=2 label=ghz
+cos=0.000 phase=1.0
+ghz_same=true
+half_bits=11

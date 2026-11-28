@@ -1,0 +1,63 @@
+// Per-monomorphisation circuit analysis + unsafe rev fn with custom adj/ctrl.
+
+trait UnitaryOp {
+    fn apply(ref self, q: mut Qubit)
+}
+
+struct Flip {}
+
+impl UnitaryOp for Flip {
+    fn apply(ref self, q: mut Qubit) {
+        q.x()
+    }
+}
+
+fn run_op<O: UnitaryOp>(op: ref O) -> Bit {
+    let mut q = |0>
+    op.apply(mut q)
+    mv q.measure()
+}
+
+// Custom adjoint & controlled variants on an `unsafe rev fn`.
+fn custom_inv(q: mut Qubit) {
+    // Deliberately apply X so we can verify `adj custom_op(q)` runs `custom_inv` directly.
+    q.x()
+}
+
+fn custom_ctrl(c: ref Qubit, q: mut Qubit) {
+    ctrl c {
+        q.x()
+    }
+}
+
+unsafe rev fn custom_op(q: mut Qubit) adj = custom_inv, ctrl = custom_ctrl {
+    // Uses measurement-based uncomputation of an ancilla (allowed inside `unsafe rev fn`).
+    let a = |0>
+    let _ = mv a.measure()
+    q.z()
+}
+
+fn main() {
+    // Per-monomorphisation circuit sampling on non-`rev` trait impl
+    let f = Flip {}
+    let dist = sample 20 { run_op(ref f) }
+    print(dist.most_likely())
+
+    // Custom `adj = custom_inv` runs `custom_inv` (flips |0> -> |1>)
+    let mut q1 = |0>
+    unsafe { adj custom_op(mut q1) }
+    print(mv q1.measure())
+
+    // Custom `ctrl = custom_ctrl` runs `custom_ctrl` under positive `ctrl c`
+    let c0 = |0>
+    let mut t0 = |0>
+    ctrl c0 {
+        unsafe { custom_op(mut t0) }
+    }
+    let c1 = |1>
+    let mut t1 = |0>
+    ctrl c1 {
+        unsafe { custom_op(mut t1) }
+    }
+    print(mv c0.measure(), mv t0.measure(), mv c1.measure(), mv t1.measure())
+}

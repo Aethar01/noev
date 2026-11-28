@@ -1,0 +1,27 @@
+// N003: an iterator yielding linear qubits must consume each qubit in the loop body.
+
+use std::iter::Iterator
+
+struct QubitGen {
+    left: Int
+}
+
+impl Iterator for QubitGen {
+    type Item = Qubit
+
+    fn next(mut self) -> Option<Qubit> {
+        if self.left <= 0 {
+            return None
+        }
+        self.left -= 1
+        Some(|+>)
+    }
+}
+
+fn leak_iter_qubit() {
+    let mut it = QubitGen { left: 2 }
+    for q in mut it {
+    }                               //~ N003
+}
+
+fn main() {}

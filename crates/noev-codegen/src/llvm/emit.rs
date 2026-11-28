@@ -68,6 +68,7 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
     let mut globals = GlobalPool::new();
     let mut decls: BTreeMap<String, String> = BTreeMap::new();
     let mut bodies = String::new();
+    let mut debug = DebugEmitter::new(program, opts.debug_info);
 
     // 1. Emit every IR function (plus C import declarations and C export wrappers).
     for (i, func) in program.functions.iter().enumerate() {
@@ -87,7 +88,7 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
             }
             ExternKind::None | ExternKind::CExport => {}
         }
-        let facts = analyze_enum_variants(func);
+        let facts = analyze_enum_variants(program, func);
         let mut emitter = FnEmitter {
             program,
             func,
@@ -95,6 +96,7 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
             layouts: &mut layouts,
             globals: &mut globals,
             decls: &mut decls,
+            debug: &mut debug,
             opts,
             facts: &facts,
             cur_block: Block(0),
@@ -155,7 +157,143 @@ pub fn emit_module(program: &Program, opts: &CodegenOptions) -> Result<String, C
         out.push('\n');
     }
     out.push_str(&bodies);
+    debug.finish(&mut out);
     Ok(out)
+}
+
+fn llvm_escape_md(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\22"),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+struct DebugEmitter {
+    enabled: bool,
+    file_mds: Vec<usize>,
+    subroutine_ty_md: usize,
+    next_md: usize,
+    defs: String,
+    locs: HashMap<(usize, u32, u32), usize>,
+}
+
+impl DebugEmitter {
+    fn new(program: &Program, enabled: bool) -> Self {
+        let mut this = Self {
+            enabled,
+            file_mds: Vec::new(),
+            subroutine_ty_md: 0,
+            next_md: 3,
+            defs: String::new(),
+            locs: HashMap::new(),
+        };
+        if !enabled {
+            return this;
+        }
+        let files: Vec<&str> = if program.source_files.is_empty() {
+            vec!["program.nv"]
+        } else {
+            program
+                .source_files
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect()
+        };
+        for path_str in &files {
+            let p = std::path::Path::new(path_str);
+            let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path_str);
+            let dir_name = p
+                .parent()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".");
+            let id = this.next_md;
+            this.next_md += 1;
+            let _ = writeln!(
+                this.defs,
+                "!{id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+                llvm_escape_md(file_name),
+                llvm_escape_md(dir_name)
+            );
+            this.file_mds.push(id);
+        }
+        let sub_ty = this.next_md;
+        let sub_types = sub_ty + 1;
+        this.next_md += 2;
+        this.subroutine_ty_md = sub_ty;
+        let _ = writeln!(
+            this.defs,
+            "!{sub_ty} = !DISubroutineType(types: !{sub_types})"
+        );
+        let _ = writeln!(this.defs, "!{sub_types} = !{{null}}");
+        this
+    }
+
+    fn add_subprogram(
+        &mut self,
+        name: &str,
+        linkage_name: &str,
+        location: Option<(usize, u32, u32)>,
+    ) -> Option<(usize, u32, u32)> {
+        if !self.enabled {
+            return None;
+        }
+        let (file_idx, line, col) = location.unwrap_or((0, 1, 1));
+        let file_md = self
+            .file_mds
+            .get(file_idx)
+            .copied()
+            .unwrap_or(self.file_mds[0]);
+        let sp = self.next_md;
+        self.next_md += 1;
+        let _ = writeln!(
+            self.defs,
+            "!{sp} = distinct !DISubprogram(name: \"{}\", linkageName: \"{}\", scope: !{file_md}, file: !{file_md}, line: {line}, type: !{}, scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)",
+            llvm_escape_md(name),
+            llvm_escape_md(linkage_name),
+            self.subroutine_ty_md
+        );
+        Some((sp, line, col))
+    }
+
+    fn location(&mut self, sp: usize, line: u32, col: u32) -> usize {
+        if let Some(&id) = self.locs.get(&(sp, line, col)) {
+            return id;
+        }
+        let id = self.next_md;
+        self.next_md += 1;
+        let _ = writeln!(
+            self.defs,
+            "!{id} = !DILocation(line: {line}, column: {col}, scope: !{sp})"
+        );
+        self.locs.insert((sp, line, col), id);
+        id
+    }
+
+    fn finish(self, out: &mut String) {
+        if !self.enabled {
+            return;
+        }
+        let primary_file = self.file_mds[0];
+        out.push_str("\n!llvm.dbg.cu = !{!0}\n");
+        out.push_str("!llvm.module.flags = !{!1, !2}\n");
+        let _ = writeln!(
+            out,
+            "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !{primary_file}, producer: \"noev {}\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)",
+            env!("CARGO_PKG_VERSION")
+        );
+        out.push_str("!1 = !{i32 2, !\"Dwarf Version\", i32 4}\n");
+        out.push_str("!2 = !{i32 2, !\"Debug Info Version\", i32 3}\n");
+        out.push_str(&self.defs);
+    }
 }
 
 fn emit_fn_sig_params(
@@ -623,6 +761,7 @@ struct FnEmitter<'a, 'p> {
     layouts: &'a mut LayoutCache<'p>,
     globals: &'a mut GlobalPool,
     decls: &'a mut BTreeMap<String, String>,
+    debug: &'a mut DebugEmitter,
     opts: &'a CodegenOptions,
     facts: &'a [HashMap<PlaceKey, u32>],
     cur_block: Block,
@@ -688,7 +827,33 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
         );
     }
 
+    fn annotate_dbg(&mut self, start: usize, loc_md: Option<usize>) {
+        let Some(loc) = loc_md else {
+            return;
+        };
+        if start >= self.body.len() {
+            return;
+        }
+        let tail = self.body.split_off(start);
+        for line in tail.split_inclusive('\n') {
+            if line.starts_with("  ") && !line.trim_start().starts_with(';') {
+                let trimmed = line.strip_suffix('\n').unwrap_or(line);
+                self.body.push_str(trimmed);
+                let _ = writeln!(self.body, ", !dbg !{loc}");
+            } else {
+                self.body.push_str(line);
+            }
+        }
+    }
+
     fn emit_function(&mut self, out: &mut String) -> Result<(), CodegenError> {
+        let dbg_sp = self.debug.add_subprogram(
+            &self.func.name,
+            &format!("__noev_fn_{}", self.func_index),
+            self.program.location(self.func.span),
+        );
+        let fn_loc = dbg_sp.map(|(sp, line, col)| self.debug.location(sp, line, col));
+
         let params = emit_fn_sig_params(self.layouts, self.func);
         let param_list: Vec<String> = params.iter().map(|(ty, n)| format!("{ty} {n}")).collect();
         self.has_ret_ptr = self.layouts.layout(self.func.locals[0].ty).size > 0;
@@ -705,6 +870,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             }
         }
 
+        let prologue_start = self.body.len();
         // Copy incoming arguments into local slots.
         for i in 1..=self.func.params {
             let l = self.layouts.layout(self.func.locals[i].ty);
@@ -751,17 +917,35 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             );
         }
         self.body.push_str("  ret i8 0\n");
+        self.annotate_dbg(prologue_start, fn_loc);
 
         // Emit each IR basic block.
         for bi in 0..self.func.blocks.len() {
             self.cur_block = Block(bi as u32);
             let _ = writeln!(self.body, "bb{bi}:");
             let stmts = self.func.blocks[bi].stmts.clone();
+            let spans = self.func.blocks[bi].spans.clone();
             let term = self.func.blocks[bi].term.clone();
-            for stmt in &stmts {
+            let mut last_loc = fn_loc;
+            for (si, stmt) in stmts.iter().enumerate() {
+                let loc = match dbg_sp {
+                    Some((sp, _, _)) => spans
+                        .get(si)
+                        .and_then(|&s| self.program.location(s))
+                        .map(|(_, line, col)| self.debug.location(sp, line, col))
+                        .or(fn_loc),
+                    None => None,
+                };
+                if loc.is_some() {
+                    last_loc = loc;
+                }
+                let start = self.body.len();
                 self.emit_stmt(stmt)?;
+                self.annotate_dbg(start, loc);
             }
+            let start = self.body.len();
             self.emit_term(&term)?;
+            self.annotate_dbg(start, last_loc);
         }
 
         let size_attr = match self.opts.effective_llvm_opt() {
@@ -769,9 +953,19 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             crate::LlvmOpt::Oz => " minsize optsize",
             _ => "",
         };
+        let noinline_attr =
+            if self.opts.debug_info && self.program.main == Some(FuncId(self.func_index as u32)) {
+                " noinline"
+            } else {
+                ""
+            };
+        let dbg_attr = match dbg_sp {
+            Some((sp, _, _)) => format!(" !dbg !{sp}"),
+            None => String::new(),
+        };
         let _ = writeln!(
             out,
-            "\ndefine internal i8 @__noev_fn_{}({}){size_attr} {{",
+            "\ndefine internal i8 @__noev_fn_{}({}){size_attr}{noinline_attr}{dbg_attr} {{",
             self.func_index,
             param_list.join(", ")
         );
@@ -1299,7 +1493,8 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 qubits,
                 params,
             } => self.emit_gate(*gate, *adjoint, qubits, params),
-            Stmt::Measure { dest, qubit } => {
+            Stmt::Measure { dest, qubit } | Stmt::MeasureReset { dest, qubit } => {
+                let is_reset = matches!(stmt, Stmt::MeasureReset { .. });
                 let q = self.load_qubit_place(qubit)?;
                 let (dst_addr, _) = self.place_addr(dest)?;
                 if qir_abi {
@@ -1326,8 +1521,23 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                     if let Some(d) = dst_addr {
                         let _ = writeln!(self.body, "  store i8 {bit8}, ptr {d}, align 1");
                     }
+                    if is_reset {
+                        self.declare(
+                            "__quantum__qis__reset__body",
+                            "declare void @__quantum__qis__reset__body(ptr)",
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  call void @__quantum__qis__reset__body(ptr {q})"
+                        );
+                    }
                 } else {
-                    self.declare("noev_qis_mz", "declare i8 @noev_qis_mz(ptr, ptr, ptr)");
+                    let sym = if is_reset {
+                        "noev_qis_mz_reset"
+                    } else {
+                        "noev_qis_mz"
+                    };
+                    self.declare(sym, &format!("declare i8 @{sym}(ptr, ptr, ptr)"));
                     self.declare(
                         "noev_rt_result_read",
                         "declare i8 @noev_rt_result_read(ptr, i64)",
@@ -1336,7 +1546,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                     let ok = self.fresh();
                     let _ = writeln!(
                         self.body,
-                        "  {ok} = call i8 @noev_qis_mz(ptr %rt, ptr {q}, ptr {slot})"
+                        "  {ok} = call i8 @{sym}(ptr %rt, ptr {q}, ptr {slot})"
                     );
                     self.check_ok(&ok);
                     let res = self.fresh();
@@ -1402,18 +1612,30 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 }
                 Ok(())
             }
-            Stmt::CtrlPush(places) => {
-                let (buf, n) = self.collect_qubit_handles(places)?;
+            Stmt::CtrlPush { controls, negated } => {
+                let (buf, n) = self.collect_qubit_handles(controls)?;
                 if qir_abi {
-                    self.declare(
-                        "__quantum__rt__ctrl_push",
-                        "declare void @__quantum__rt__ctrl_push(ptr, i64)",
-                    );
-                    let _ = writeln!(
-                        self.body,
-                        "  call void @__quantum__rt__ctrl_push(ptr {buf}, i64 {n})"
-                    );
-                } else {
+                    if negated.is_empty() {
+                        self.declare(
+                            "__quantum__rt__ctrl_push",
+                            "declare void @__quantum__rt__ctrl_push(ptr, i64)",
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  call void @__quantum__rt__ctrl_push(ptr {buf}, i64 {n})"
+                        );
+                    } else {
+                        let (neg_buf, neg_n) = self.collect_qubit_handles(negated)?;
+                        self.declare(
+                            "__quantum__rt__ctrl_push_neg",
+                            "declare void @__quantum__rt__ctrl_push_neg(ptr, i64, ptr, i64)",
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  call void @__quantum__rt__ctrl_push_neg(ptr {buf}, i64 {n}, ptr {neg_buf}, i64 {neg_n})"
+                        );
+                    }
+                } else if negated.is_empty() {
                     self.declare(
                         "noev_rt_ctrl_push",
                         "declare void @noev_rt_ctrl_push(ptr, ptr, i64)",
@@ -1422,6 +1644,18 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                         self.body,
                         "  call void @noev_rt_ctrl_push(ptr %rt, ptr {buf}, i64 {n})"
                     );
+                } else {
+                    let (neg_buf, neg_n) = self.collect_qubit_handles(negated)?;
+                    self.declare(
+                        "noev_rt_ctrl_push_neg",
+                        "declare i8 @noev_rt_ctrl_push_neg(ptr, ptr, i64, ptr, i64)",
+                    );
+                    let ok = self.fresh();
+                    let _ = writeln!(
+                        self.body,
+                        "  {ok} = call i8 @noev_rt_ctrl_push_neg(ptr %rt, ptr {buf}, i64 {n}, ptr {neg_buf}, i64 {neg_n})"
+                    );
+                    self.check_ok(&ok);
                 }
                 Ok(())
             }
@@ -1459,6 +1693,19 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 self.declare("noev_rt_with_end", "declare i8 @noev_rt_with_end(ptr)");
                 let ok = self.fresh();
                 let _ = writeln!(self.body, "  {ok} = call i8 @noev_rt_with_end(ptr %rt)");
+                self.check_ok(&ok);
+                Ok(())
+            }
+            Stmt::AdjStart => {
+                self.declare("noev_rt_adj_start", "declare void @noev_rt_adj_start(ptr)");
+                self.body
+                    .push_str("  call void @noev_rt_adj_start(ptr %rt)\n");
+                Ok(())
+            }
+            Stmt::AdjEnd => {
+                self.declare("noev_rt_adj_end", "declare i8 @noev_rt_adj_end(ptr)");
+                let ok = self.fresh();
+                let _ = writeln!(self.body, "  {ok} = call i8 @noev_rt_adj_end(ptr %rt)");
                 self.check_ok(&ok);
                 Ok(())
             }
@@ -2210,7 +2457,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             }
             Rvalue::Format(parts) => self.emit_format(dst_addr.as_deref(), parts),
             Rvalue::Dist(method, ops, elem) => {
-                self.emit_dist(dst_addr.as_deref(), *method, ops, *elem)
+                self.emit_dist(dst_addr.as_deref(), dst_ty, *method, ops, *elem)
             }
             Rvalue::Variant(tag, ops) => {
                 let Some(dst) = dst_addr else { return Ok(()) };
@@ -3763,6 +4010,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
     fn emit_dist(
         &mut self,
         dst_addr: Option<&str>,
+        dst_ty: Ty,
         method: DistMethod,
         ops: &[Operand],
         elem: Ty,
@@ -3829,6 +4077,56 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 let _ = writeln!(
                     self.body,
                     "  {ok} = call i8 @noev_rt_dist_most_likely(ptr %rt, i64 {dist}, ptr {out_ptr}, ptr {desc})"
+                );
+                self.check_ok(&ok);
+            }
+            DistMethod::Len => {
+                let out_ptr = match dst_addr {
+                    Some(d) => d.to_string(),
+                    None => self.alloca_bytes(8, 8),
+                };
+                self.declare(
+                    "noev_rt_dist_len",
+                    "declare i8 @noev_rt_dist_len(ptr, i64, ptr)",
+                );
+                let ok = self.fresh();
+                let _ = writeln!(
+                    self.body,
+                    "  {ok} = call i8 @noev_rt_dist_len(ptr %rt, i64 {dist}, ptr {out_ptr})"
+                );
+                self.check_ok(&ok);
+            }
+            DistMethod::Outcomes => {
+                let desc = self.globals.type_desc(self.program, self.layouts, dst_ty);
+                let out_ptr = match dst_addr {
+                    Some(d) => d.to_string(),
+                    None => self.alloca_bytes(8, 8),
+                };
+                self.declare(
+                    "noev_rt_dist_outcomes",
+                    "declare i8 @noev_rt_dist_outcomes(ptr, i64, ptr, ptr)",
+                );
+                let ok = self.fresh();
+                let _ = writeln!(
+                    self.body,
+                    "  {ok} = call i8 @noev_rt_dist_outcomes(ptr %rt, i64 {dist}, ptr {out_ptr}, ptr {desc})"
+                );
+                self.check_ok(&ok);
+            }
+            DistMethod::Combine => {
+                let other = self.eval_scalar(&ops[1])?;
+                let out_ptr = match dst_addr {
+                    Some(d) => d.to_string(),
+                    None => self.alloca_bytes(8, 8),
+                };
+                self.declare(
+                    "noev_rt_dist_combine",
+                    "declare i8 @noev_rt_dist_combine(ptr, i64, i64, ptr)",
+                );
+                let ok = self.fresh();
+                let _ = writeln!(
+                    self.body,
+                    "  {ok} = call i8 @noev_rt_dist_combine(ptr %rt, i64 {dist}, i64 {other}, ptr {out_ptr})"
                 );
                 self.check_ok(&ok);
             }

@@ -1,0 +1,33 @@
+// Module-level `const` items: classical values, expressions, and compile-time array sizes.
+
+const QUBITS: Int = 4
+const HALF: Int = QUBITS / 2
+const ANGLE: Float = Float::PI / 2.0
+const PHASE: Complex = 0.0 + 1.0i
+const LABEL: String = "ghz"
+
+fn prepare(r: mut [Qubit; QUBITS]) {
+    r[0].h()
+    for i in 0..QUBITS - 1 {
+        ctrl r[i] { r[i + 1].x() }
+    }
+}
+
+fn main() {
+    print("qubits={QUBITS} half={HALF} label={LABEL}")
+    print("cos={ANGLE.cos():.3} phase={PHASE.im():.1}")
+
+    let r: [Qubit; QUBITS] = |0000>
+    prepare(r)
+    let bits: [Bit; QUBITS] = mv r.measure()
+    // GHZ state: all bits equal (either 0000 or 1111).
+    let same = bits[0] == bits[1] and bits[1] == bits[2] and bits[2] == bits[3]
+    print("ghz_same={same}")
+
+    // Compile-time index proof using `const` bound.
+    let q = |00>
+    for i in 0..HALF {
+        q[i].x()
+    }
+    print("half_bits={mv q.measure()}")
+}

@@ -6,9 +6,9 @@
 //! plus gates, a measurement test is gates, measurements and comparisons, and `discard` is
 //! `reset` then `release`, as its reference definition in `spec/std.md` says.
 
-use noev_sema::check::{Adjust, Callee, LocalId, Res};
+use noev_sema::check::{Adjust, Callee, CaptureMode, LocalId, Res};
 use noev_sema::prelude::{Builtin, Gate, StdOp};
-use noev_sema::ty::OpKind;
+use noev_sema::ty::{FnKind, OpKind};
 use noev_sema::{Circuits, Ty, TyKind, Typed, Types};
 use noev_syntax::ast::{self as ast, ExprId, ExprKind, OwnKind, StmtKind};
 use noev_syntax::state::{Label, labels};
@@ -72,22 +72,47 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
         function.sampled = circuits.fns[index].sampled();
         functions.push(function);
     }
-    // Copies of generic functions, as calls asked for them; making one can ask for more.
-    while let Some((f, args, slot)) = instances.pending.pop() {
-        let arg_names: Vec<String> = args.iter().map(|&t| types.display(t, syntax)).collect();
-        let name = format!("{}<{}>", fn_name(syntax, typed, f), arg_names.join(", "));
-        let shared = Shared {
-            types: &mut types,
-            circuits,
-            runs: &mut runs,
-            first_run,
-            instances: &mut instances,
-        };
-        let mut function = Builder::new(syntax, typed, shared, source, f, name, args).build();
-        function.sampled = circuits.fns[f.index()].sampled();
-        runs[slot] = function;
+    // Copies of generic functions and closures, as calls asked for them; making one can ask for more.
+    while !instances.pending.is_empty() || !instances.closure_pending.is_empty() {
+        while let Some((f, args, slot)) = instances.pending.pop() {
+            let arg_names: Vec<String> = args.iter().map(|&t| types.display(t, syntax)).collect();
+            let name = format!("{}<{}>", fn_name(syntax, typed, f), arg_names.join(", "));
+            let info = &circuits.fns[f.index()];
+            let is_candidate = info.unknown_trait
+                && info.feedback_unsupported.is_none()
+                && info.releases.is_none()
+                && info.inspects.is_none();
+            let shared = Shared {
+                types: &mut types,
+                circuits,
+                runs: &mut runs,
+                first_run,
+                instances: &mut instances,
+            };
+            let mut function = Builder::new(syntax, typed, shared, source, f, name, args).build();
+            function.sampled = circuits.fns[f.index()].sampled();
+            runs[slot] = function;
+            if is_candidate {
+                instances
+                    .monomorph_candidates
+                    .push(FuncId(first_run + slot as u32));
+            }
+        }
+        while let Some((cid, args, call_kind, slot)) = instances.closure_pending.pop() {
+            let shared = Shared {
+                types: &mut types,
+                circuits,
+                runs: &mut runs,
+                first_run,
+                instances: &mut instances,
+            };
+            let function =
+                Builder::build_closure(syntax, typed, shared, source, cid, call_kind, args);
+            runs[slot] = function;
+        }
     }
     functions.extend(runs);
+    refine_monomorph_sampled(&mut functions, &instances.monomorph_candidates);
     // Instances of generic types are named with their arguments: `Pair<Int, Bit>`.
     let struct_names = types
         .structs
@@ -138,6 +163,23 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
                 .collect()
         })
         .collect();
+    let source_files = source
+        .files()
+        .iter()
+        .map(|f| {
+            let mut line_starts = vec![0u32];
+            for (idx, b) in f.text.bytes().enumerate() {
+                if b == b'\n' {
+                    line_starts.push((idx + 1) as u32);
+                }
+            }
+            crate::ir::SourceLineTable {
+                name: f.name.clone(),
+                start: f.start,
+                line_starts,
+            }
+        })
+        .collect();
     Program {
         functions,
         main,
@@ -147,6 +189,7 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
         struct_fields,
         variant_names,
         variant_fields,
+        source_files,
     }
 }
 
@@ -199,6 +242,97 @@ fn fn_name(syntax: &Ast, typed: &Typed, f: ast::FnId) -> String {
     name
 }
 
+/// Per-monomorphisation circuit refinement (`spec/types.md` §6): promotes lowered generic
+/// copies and `sample` runs whose only circuit obstacle was an un-monomorphised trait call
+/// when every concrete callee in the monomorphised IR is circuit-compatible.
+fn refine_monomorph_sampled(functions: &mut [Function], candidates: &[FuncId]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let has_quantum_op = |func: &Function| -> bool {
+        func.blocks.iter().any(|bb| {
+            bb.stmts.iter().any(|s| {
+                matches!(
+                    s,
+                    Stmt::Alloc { .. }
+                        | Stmt::Gate { .. }
+                        | Stmt::Measure { .. }
+                        | Stmt::MeasureReset { .. }
+                        | Stmt::Reset { .. }
+                        | Stmt::Release { .. }
+                        | Stmt::IntoZ { .. }
+                        | Stmt::CtrlPush { .. }
+                        | Stmt::AdjStart
+                        | Stmt::WithStart
+                        | Stmt::Qasm { .. }
+                )
+            })
+        })
+    };
+    let has_disallowed_op = |func: &Function| -> bool {
+        func.extern_kind != ExternKind::None
+            || func.blocks.iter().any(|bb| {
+                matches!(bb.term, Terminator::CallIndirect { .. })
+                    || bb.stmts.iter().any(|s| {
+                        matches!(
+                            s,
+                            Stmt::Release { .. }
+                                | Stmt::Print { .. }
+                                | Stmt::Assign(_, Rvalue::Amplitudes(_))
+                        )
+                    })
+            })
+    };
+    // Propagate quantumness across concrete calls.
+    let mut is_quantum: Vec<bool> = functions.iter().map(has_quantum_op).collect();
+    let mut disallowed: Vec<bool> = functions.iter().map(has_disallowed_op).collect();
+    for _ in 0..=functions.len() {
+        let mut changed = false;
+        for (i, func) in functions.iter().enumerate() {
+            for bb in &func.blocks {
+                if let Terminator::Call { func: callee, .. } = bb.term {
+                    let c = callee.index();
+                    if is_quantum[c] && !is_quantum[i] {
+                        is_quantum[i] = true;
+                        changed = true;
+                    }
+                    if disallowed[c] && !disallowed[i] {
+                        disallowed[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Promote candidates whose concrete calls are all pure-classical or already `sampled`.
+    loop {
+        let mut changed = false;
+        for &fid in candidates {
+            let idx = fid.index();
+            if functions[idx].sampled || !is_quantum[idx] || disallowed[idx] {
+                continue;
+            }
+            let ok = functions[idx].blocks.iter().all(|bb| match bb.term {
+                Terminator::Call { func: callee, .. } => {
+                    let c = callee.index();
+                    !disallowed[c] && (!is_quantum[c] || functions[c].sampled)
+                }
+                _ => true,
+            });
+            if ok {
+                functions[idx].sampled = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// A function that is never called: a generic function's own slot, or one a copy fills in.
 fn stub(name: String, span: Span) -> Function {
     Function {
@@ -219,13 +353,20 @@ fn stub(name: String, span: Span) -> Function {
     }
 }
 
-/// The copies of generic functions made so far, and those still to lower.
+/// The copies of generic functions and closures made so far, and those still to lower.
 #[derive(Default)]
 struct Instances {
     /// Each copy's function, by the generic function and its type arguments.
     ids: noev_syntax::FxHashMap<(ast::FnId, Vec<Ty>), FuncId>,
     /// The copies asked for and not lowered yet, with where each goes among the runs.
     pending: Vec<(ast::FnId, Vec<Ty>, usize)>,
+    /// Each closure's monomorphised function, by closure expr, enclosing generic args, and call kind.
+    closure_ids: noev_syntax::FxHashMap<(ExprId, Vec<Ty>, FnKind), FuncId>,
+    /// Closures asked for and not lowered yet.
+    closure_pending: Vec<(ExprId, Vec<Ty>, FnKind, usize)>,
+    /// Lowered functions/runs that only failed circuit analysis due to an un-monomorphised
+    /// trait call and can be promoted to `sampled = true` once concrete callees are known.
+    monomorph_candidates: Vec<FuncId>,
 }
 
 /// One label of a ket or bra: fixed, or a computed value (`spec/types.md` §3).
@@ -247,6 +388,8 @@ struct Shared<'a> {
     instances: &'a mut Instances,
 }
 
+type CtrlFrame = (Vec<(Place, Ty)>, Vec<Place>);
+
 struct Builder<'a> {
     ast: &'a Ast,
     typed: &'a Typed,
@@ -264,8 +407,11 @@ struct Builder<'a> {
     current: Block,
     /// IR locals for source locals, indexed by [`LocalId::index`].
     locals: Vec<Option<Local>>,
+    /// Direct place mapping for closure-captured inner locals (`env.field_i` / `*env.field_i`).
+    capture_places: noev_syntax::FxHashMap<LocalId, Place>,
     /// `(continue, break, linear_scope_mark)` targets of enclosing loops.
-    loops: Vec<(Block, Block, usize)>,
+    /// Enclosing loops' `(continue_target, break_target, linear_scope_mark, break_dest)`.
+    loops: Vec<(Block, Block, usize, usize, Option<Place>)>,
     /// Linear locals currently in scope (excluding `with` blocks, whose ancillas release at
     /// [`Stmt::WithEnd`]), in declaration order, for automatic \|0⟩ release.
     linear_scope: Vec<(LocalId, Local, Ty)>,
@@ -273,6 +419,8 @@ struct Builder<'a> {
     moved: Vec<(LocalId, Vec<u32>)>,
     /// Nesting depth inside the `with` part of `with`/`do`.
     in_with_block: u32,
+    /// Enclosing `ctrl` frames `(controls with deref type, negated)` for custom `ctrl = fn` dispatch.
+    ctrl_stack: Vec<CtrlFrame>,
     /// Whether control has left the current block via `return`, `break` or `continue`.
     diverged: bool,
     /// The span of the expression being lowered.
@@ -337,6 +485,97 @@ impl<'a> Builder<'a> {
         builder
     }
 
+    /// Lowers a closure expression `cid` into a standalone monomorphised IR [`Function`].
+    fn build_closure(
+        syntax: &'a Ast,
+        typed: &'a Typed,
+        shared: Shared<'a>,
+        source: &'a SourceMap,
+        cid: ExprId,
+        call_kind: FnKind,
+        args: Vec<Ty>,
+    ) -> Function {
+        let info = &typed.closures[&cid];
+        let owner_generics = &typed.fns[info.owner_fn.index()].generics;
+        let params = if args.is_empty() {
+            Vec::new()
+        } else {
+            owner_generics.clone()
+        };
+        let ret = shared.types.subst(info.ret, &params, &args);
+        let ret = noev_sema::check::normalize(&typed.impls, shared.types, ret);
+        let env_struct_ty = shared.types.struct_ty(info.struct_id);
+        let env_struct_ty = shared.types.subst(env_struct_ty, &params, &args);
+        let env_ty = match call_kind {
+            FnKind::Fn => shared.types.reference(false, env_struct_ty),
+            FnKind::FnMut => shared.types.reference(true, env_struct_ty),
+            FnKind::FnOnce => env_struct_ty,
+        };
+        let name = format!(
+            "{}::closure#{}",
+            fn_name(syntax, typed, info.owner_fn),
+            cid.index()
+        );
+        let mut builder = Builder::empty(syntax, typed, shared, source, name, None, ret);
+        builder.params = params;
+        builder.args = args;
+        builder.function.span = syntax.expr(cid).span;
+
+        // Parameter 0: closure environment (`ref Env`, `mut Env`, or `Env`).
+        let env_local = Local(builder.function.locals.len() as u32);
+        builder.function.locals.push(LocalDecl {
+            ty: env_ty,
+            name: Some("env".into()),
+        });
+        builder.function.params += 1;
+
+        // Parameters 1..: closure parameters.
+        for &local in &info.params {
+            builder.declare(local);
+            builder.function.params += 1;
+        }
+
+        // Map each captured inner local directly to its field inside `env_local`.
+        for (i, cap) in info.captures.iter().enumerate() {
+            let mut place = Place::local(env_local);
+            if call_kind != FnKind::FnOnce {
+                place = place.with(Proj::Deref);
+            }
+            place = place.with(Proj::Field(i as u32));
+            if matches!(cap.mode, CaptureMode::Ref | CaptureMode::Mut) {
+                place = place.with(Proj::Deref);
+            }
+            builder.capture_places.insert(cap.inner, place);
+        }
+
+        let dest = (ret != Ty::UNIT).then_some(Place::local(Local(0)));
+        builder.expr_into(info.body, dest);
+        if !builder.diverged {
+            builder.release_scope(0);
+            builder.terminate(Terminator::Return);
+        }
+        builder.function
+    }
+
+    /// Requests (or retrieves) the monomorphised IR [`FuncId`] for closure `cid`.
+    fn closure_func(&mut self, cid: ExprId, env_args: Vec<Ty>, call_kind: FnKind) -> FuncId {
+        let key = (cid, env_args.clone(), call_kind);
+        if let Some(&id) = self.instances.closure_ids.get(&key) {
+            return id;
+        }
+        let slot = self.runs.len();
+        let id = FuncId(self.first_run + slot as u32);
+        self.runs.push(stub(
+            format!("closure#{}", cid.index()),
+            self.ast.expr(cid).span,
+        ));
+        self.instances.closure_ids.insert(key, id);
+        self.instances
+            .closure_pending
+            .push((cid, env_args, call_kind, slot));
+        id
+    }
+
     /// A builder for a function returning `ret`, with no parameters yet.
     fn empty(
         syntax: &'a Ast,
@@ -373,10 +612,12 @@ impl<'a> Builder<'a> {
             },
             current: Block(0),
             locals: vec![None; typed.locals.len()],
+            capture_places: noev_syntax::FxHashMap::default(),
             loops: Vec::new(),
             linear_scope: Vec::new(),
             moved: Vec::new(),
             in_with_block: 0,
+            ctrl_stack: Vec::new(),
             diverged: false,
             span: Span::default(),
         };
@@ -423,17 +664,23 @@ impl<'a> Builder<'a> {
         // A run in a copy of a generic function is part of the copy.
         builder.params = params;
         builder.args = args;
-        builder.function.sampled = self.circuits.runs[&id].sampled();
+        let run_info = &self.circuits.runs[&id];
+        let is_candidate = run_info.unknown_trait
+            && run_info.feedback_unsupported.is_none()
+            && run_info.releases.is_none()
+            && run_info.inspects.is_none();
+        builder.function.sampled = run_info.sampled();
         for &local in &captures {
             builder.declare(local);
             builder.function.params += 1;
         }
         let function = builder.build();
         self.runs.push(function);
-        (
-            FuncId(self.first_run + self.runs.len() as u32 - 1),
-            captures,
-        )
+        let fid = FuncId(self.first_run + self.runs.len() as u32 - 1);
+        if is_candidate {
+            self.instances.monomorph_candidates.push(fid);
+        }
+        (fid, captures)
     }
 
     /// The locals declared before `first` that a block mentions, nested runs included.
@@ -531,6 +778,9 @@ impl<'a> Builder<'a> {
     }
 
     fn declare(&mut self, local: LocalId) -> Local {
+        if let Some(ir) = self.locals[local.index()] {
+            return ir;
+        }
         let ty = self.local_ty(local);
         let source = self.typed.local(local);
         self.function.locals.push(LocalDecl {
@@ -735,6 +985,15 @@ impl<'a> Builder<'a> {
         self.locals[local.index()].expect("locals are declared before use")
     }
 
+    /// The place for source local `local`: its closure capture field if captured, else its local.
+    fn local_place(&self, local: LocalId) -> Place {
+        if let Some(captured) = self.capture_places.get(&local) {
+            captured.clone()
+        } else {
+            Place::local(self.local(local))
+        }
+    }
+
     fn ty(&mut self, id: ExprId) -> Ty {
         let ty = self.typed.ty(id);
         self.subst(ty)
@@ -804,6 +1063,24 @@ impl<'a> Builder<'a> {
             }
         };
         Some(op)
+    }
+
+    /// For a call `call` of `std::convert::From::from` on a built-in type (e.g. generic
+    /// `T: From<Int>` instantiated with `Float`), the built-in target type to convert to.
+    fn builtin_from(&mut self, f: ast::FnId, call: ExprId) -> Option<Ty> {
+        let &t = self.typed.fn_traits.get(&f)?;
+        if Some(t.index() as u32) != self.types.from_trait {
+            return None;
+        }
+        let args: Vec<Ty> = self.typed.type_args.get(&call)?.clone();
+        let args: Vec<Ty> = args.into_iter().map(|a| self.subst(a)).collect();
+        let (&self_ty, rest) = args.split_first()?;
+        if self.typed.impl_for(self.types, t, rest, self_ty).is_some() {
+            return None;
+        }
+        self.types
+            .builtin_from(t.index() as u32, self_ty, Some(rest))
+            .then_some(self_ty)
     }
 
     fn measured_by_parts(&mut self, f: ast::FnId, call: ExprId) -> Option<Ty> {
@@ -1019,9 +1296,18 @@ impl Builder<'_> {
         match stmt.kind {
             StmtKind::Let { pat, init, .. } => match ast.pat(pat).kind {
                 ast::PatKind::Name(_) => {
-                    let local = self.typed.pat_locals[pat.index()].expect("checked");
-                    let local = self.declare(local);
+                    let local_id = self.typed.pat_locals[pat.index()].expect("checked");
+                    let scope_len = self.linear_scope.len();
+                    let local = self.declare(local_id);
+                    // Defer adding the new linear binding to `linear_scope` until after `init`
+                    // completes, so an early return inside `init` (such as `?` or `return`)
+                    // never releases an uninitialised variable.
+                    let deferred = (self.linear_scope.len() > scope_len)
+                        .then(|| self.linear_scope.pop().expect("pushed"));
                     self.expr_into(init, Some(Place::local(local)));
+                    if let Some(entry) = deferred {
+                        self.linear_scope.push(entry);
+                    }
                 }
                 _ => {
                     let temp = {
@@ -1084,19 +1370,11 @@ impl Builder<'_> {
                 let value = self.operand(value);
                 if op == ast::AssignOp::Assign
                     && let Some((root, path)) = self.static_place_path(place)
-                    && let Some((_, ir, _)) = self
-                        .linear_scope
-                        .iter()
-                        .find(|&&(l, _, _)| l == root)
-                        .copied()
+                    && self.linear_scope.iter().any(|&(l, _, _)| l == root)
                 {
                     let ty = self.ty(place);
                     let mut p = path;
-                    let mut place_ir = Place::local(ir);
-                    for &step in &p {
-                        place_ir = place_ir.with(Proj::Field(step));
-                    }
-                    self.release_unmoved(root, &mut p, place_ir, ty);
+                    self.release_unmoved(root, &mut p, target.clone(), ty);
                 }
                 if op == ast::AssignOp::Compound(ast::BinaryOp::Add) {
                     let place_ty = self.ty(place);
@@ -1136,15 +1414,27 @@ impl Builder<'_> {
                 self.terminate(Terminator::Return);
                 self.diverged = true;
             }
-            StmtKind::Break | StmtKind::Continue => {
-                let &(cont, brk, scope_mark) = self.loops.last().expect("checked: inside a loop");
+            StmtKind::Break(value) => {
+                let (_, brk, scope_mark, ctrl_depth, break_dest) =
+                    self.loops.last().cloned().expect("checked: inside a loop");
+                if let Some(val) = value {
+                    self.expr_into(val, break_dest);
+                }
+                for _ in ctrl_depth..self.ctrl_stack.len() {
+                    self.push(Stmt::CtrlPop);
+                }
                 self.release_scope(scope_mark);
-                let target = if stmt.kind == StmtKind::Break {
-                    brk
-                } else {
-                    cont
-                };
-                self.terminate(Terminator::Goto(target));
+                self.terminate(Terminator::Goto(brk));
+                self.diverged = true;
+            }
+            StmtKind::Continue => {
+                let (cont, _, scope_mark, ctrl_depth, _) =
+                    self.loops.last().cloned().expect("checked: inside a loop");
+                for _ in ctrl_depth..self.ctrl_stack.len() {
+                    self.push(Stmt::CtrlPop);
+                }
+                self.release_scope(scope_mark);
+                self.terminate(Terminator::Goto(cont));
                 self.diverged = true;
             }
             StmtKind::Assert { cond, msg } => {
@@ -1229,8 +1519,20 @@ impl Builder<'_> {
             self.diverged = false;
             let scope_mark = self.linear_scope.len();
             let next = self.new_block();
-            self.test_or_jump(arm.pat, &value, next, &control);
-            self.bind(arm.pat, value.clone(), lent);
+            self.test_and_bind(arm.pat, &value, lent, next, &control);
+            if let Some(guard) = arm.guard {
+                let cond = self.operand(guard);
+                let body_block = self.new_block();
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond,
+                        then: body_block,
+                        otherwise: next,
+                        control: control.clone(),
+                    },
+                    body_block,
+                );
+            }
             self.expr_into_or_release(arm.body, dest.clone());
             if !self.diverged {
                 self.release_scope(scope_mark);
@@ -1247,12 +1549,13 @@ impl Builder<'_> {
         self.terminate_into(Terminator::Unreachable, join);
     }
 
-    /// Continues in a fresh block if the value at `place` fits `pat`, and goes to `fail` if it
-    /// does not. Each test's branch is `control`.
-    fn test_or_jump(
+    /// Tests `pat` against `place` and binds its variables in one pass, jumping to `fail` if
+    /// it does not match. Supports nested `PatKind::Or` alternatives with shared bindings.
+    fn test_and_bind(
         &mut self,
         pat: ast::PatId,
         place: &Place,
+        lent: bool,
         fail: Block,
         control: &Option<Box<Control>>,
     ) {
@@ -1271,7 +1574,23 @@ impl Builder<'_> {
             );
         };
         match ast.pat(pat).kind {
-            ast::PatKind::Name(_) | ast::PatKind::Wildcard => {}
+            ast::PatKind::Name(_) | ast::PatKind::Wildcard => {
+                self.bind(pat, place.clone(), lent);
+            }
+            ast::PatKind::Or(alts) => {
+                let alts = ast.list(alts).to_vec();
+                let matched = self.new_block();
+                let last = alts.len().saturating_sub(1);
+                for (i, alt) in alts.into_iter().enumerate() {
+                    let alt_fail = if i == last { fail } else { self.new_block() };
+                    self.test_and_bind(alt, place, lent, alt_fail, control);
+                    if i == last {
+                        self.terminate_into(Terminator::Goto(matched), matched);
+                    } else {
+                        self.terminate_into(Terminator::Goto(matched), alt_fail);
+                    }
+                }
+            }
             ast::PatKind::Literal(literal) => {
                 let constant = match literal {
                     ast::PatLiteral::Int(v) if self.types.deref(ty) == Ty::BIT => {
@@ -1302,7 +1621,7 @@ impl Builder<'_> {
                     self.compare(Operand::Copy(tag), Operand::Const(Const::Int(index as i64)));
                 check(self, cond);
                 for (i, p) in self.variant_parts(pat, data) {
-                    self.test_or_jump(p, &place.with(Proj::Field(i)), fail, control);
+                    self.test_and_bind(p, &place.with(Proj::Field(i)), lent, fail, control);
                 }
             }
             ast::PatKind::Tuple(pats) | ast::PatKind::Array(pats) => {
@@ -1313,7 +1632,7 @@ impl Builder<'_> {
                     } else {
                         place.with(Proj::Index(Operand::Const(Const::Int(i as i64))))
                     };
-                    self.test_or_jump(p, &part, fail, control);
+                    self.test_and_bind(p, &part, lent, fail, control);
                 }
             }
         }
@@ -1411,7 +1730,7 @@ impl Builder<'_> {
                     self.bind(p, value.with(Proj::Index(index)), lent);
                 }
             }
-            ast::PatKind::Literal(_) => {}
+            ast::PatKind::Literal(_) | ast::PatKind::Or(_) => {}
             ast::PatKind::Variant { data, .. } => {
                 for (i, p) in self.variant_parts(pat, data) {
                     self.bind(p, value.with(Proj::Field(i)), lent);
@@ -1454,6 +1773,9 @@ impl Builder<'_> {
         match ast.expr(id).kind {
             ExprKind::Name(_) => {
                 if let Res::Local(local) = self.typed.res[id.index()] {
+                    if let Some(place) = self.capture_places.get(&local) {
+                        return place.clone();
+                    }
                     return Place::local(self.local(local));
                 }
             }
@@ -1526,6 +1848,12 @@ impl Builder<'_> {
                     unreachable!("a size parameter is a size in each copy");
                 };
                 Some(Operand::Const(Const::Int(n as i64)))
+            }
+            ExprKind::Name(_) | ExprKind::Path(_)
+                if let Res::Const(item) = self.typed.res[id.index()] =>
+            {
+                let value = self.typed.consts[&item].value;
+                Some(self.operand(value))
             }
             ExprKind::Name(_) | ExprKind::Path(_)
                 if let Res::FnPtr(f) = self.typed.res[id.index()] =>
@@ -1793,6 +2121,7 @@ impl Builder<'_> {
             ExprKind::Error => {}
             ExprKind::With { with, body } => {
                 self.push(Stmt::WithStart);
+                let saved_ctrl = std::mem::take(&mut self.ctrl_stack);
                 self.in_with_block += 1;
                 let stmts = ast.list(ast.block(with).stmts);
                 for (i, &stmt) in stmts.iter().enumerate() {
@@ -1807,6 +2136,7 @@ impl Builder<'_> {
                     }
                 }
                 self.in_with_block -= 1;
+                self.ctrl_stack = saved_ctrl;
                 self.push(Stmt::WithDo);
                 let outer_with = std::mem::replace(&mut self.in_with_block, 0);
                 self.block_into(body, dest);
@@ -1841,8 +2171,12 @@ impl Builder<'_> {
                 }
                 self.set(&dest, Rvalue::Format(out));
             }
-            ExprKind::Ket { parts, .. } => {
-                let state = self.text(expr.span)[1..expr.span.len() as usize - 1].to_string();
+            ExprKind::Ket {
+                qubits,
+                zero,
+                parts,
+            } => {
+                let state = self.ket_state(expr.span, qubits, zero);
                 let labels = self.labels(&state, parts);
                 let dest = dest.unwrap_or_else(|| {
                     let ty = self.ty(id);
@@ -1853,6 +2187,10 @@ impl Builder<'_> {
             ExprKind::Path(_) => match self.typed.res[id.index()] {
                 Res::Builtin(Builtin::Const(c)) => self.set(&dest, Rvalue::FloatConst(c)),
                 Res::Variant(_, index) => self.set(&dest, Rvalue::Variant(index, Vec::new())),
+                Res::Const(item) => {
+                    let value = self.typed.consts[&item].value;
+                    self.expr_into(value, dest);
+                }
                 _ => {}
             },
             ExprKind::Match { scrutinee, arms } => self.match_into(id, scrutinee, arms, dest),
@@ -1886,9 +2224,14 @@ impl Builder<'_> {
                 }) else {
                     return;
                 };
-                if let ExprKind::Ket { parts, .. } = ast.expr(value).kind {
+                if let ExprKind::Ket {
+                    qubits,
+                    zero,
+                    parts,
+                } = ast.expr(value).kind
+                {
                     let span = ast.expr(value).span;
-                    let state = self.text(span)[1..span.len() as usize - 1].to_string();
+                    let state = self.ket_state(span, qubits, zero);
                     let dest = dest.unwrap_or_else(|| {
                         let ty = self.ty(id);
                         self.temp(ty)
@@ -1912,7 +2255,91 @@ impl Builder<'_> {
             {
                 self.call(id, dest, false)
             }
-            ExprKind::Adj(call) => self.call(call, dest, true),
+            ExprKind::Adj(call) => {
+                if let ExprKind::Block(body) = ast.expr(call).kind {
+                    self.push(Stmt::AdjStart);
+                    self.block_into(body, None);
+                    self.push(Stmt::AdjEnd);
+                } else {
+                    self.call(call, dest, true);
+                }
+            }
+            ExprKind::Closure { .. } => {
+                if let Some(info) = self.typed.closures.get(&id).cloned() {
+                    let mut ops = Vec::with_capacity(info.captures.len());
+                    for cap in &info.captures {
+                        let outer_place = self
+                            .capture_places
+                            .get(&cap.outer)
+                            .cloned()
+                            .unwrap_or_else(|| Place::local(self.local(cap.outer)));
+                        let op = match cap.mode {
+                            CaptureMode::Copy => Operand::Copy(outer_place),
+                            CaptureMode::Move => {
+                                let cap_ty = self.subst(cap.ty);
+                                let lin = self.types.linearity(cap_ty);
+                                if lin != noev_sema::ty::Kind::Copyable {
+                                    self.moved.push((cap.outer, Vec::new()));
+                                    Operand::Move(outer_place)
+                                } else {
+                                    Operand::Copy(outer_place)
+                                }
+                            }
+                            CaptureMode::Ref | CaptureMode::Mut => {
+                                let mutable = cap.mode == CaptureMode::Mut;
+                                let ref_ty = self.subst(cap.field_ty);
+                                let temp = self.temp(ref_ty);
+                                self.assign(
+                                    temp.clone(),
+                                    Rvalue::Ref {
+                                        mutable,
+                                        place: outer_place,
+                                    },
+                                );
+                                Operand::Copy(temp)
+                            }
+                        };
+                        ops.push(op);
+                    }
+                    self.set(&dest, Rvalue::Aggregate(ops));
+                }
+            }
+            ExprKind::Try(inner) => {
+                let inner_ty = self.ty(inner);
+                let val = self.temp(inner_ty);
+                self.expr_into(inner, Some(val.clone()));
+                let tag = self.temp(Ty::INT);
+                self.assign(tag.clone(), Rvalue::Tag(Operand::Copy(val.clone())));
+                let is_ok = self.compare(Operand::Copy(tag), Operand::Const(Const::Int(0)));
+                let ok_block = self.new_block();
+                let err_block = self.new_block();
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: is_ok,
+                        then: ok_block,
+                        otherwise: err_block,
+                        control: None,
+                    },
+                    err_block,
+                );
+                // Early return: `None` (no payload) or `Err(e)` (1 payload field).
+                let is_result = self
+                    .types
+                    .variants(inner_ty)
+                    .is_some_and(|v| v.get(1).is_some_and(|err| !err.data.is_empty()));
+                let err_rval = if is_result {
+                    Rvalue::Variant(1, vec![Operand::Copy(val.with(Proj::Field(0)))])
+                } else {
+                    Rvalue::Variant(1, Vec::new())
+                };
+                self.assign(Place::local(Local(0)), err_rval);
+                self.release_scope(0);
+                self.terminate(Terminator::Return);
+                // Success path: unwrap field 0 into `dest`.
+                self.current = ok_block;
+                self.diverged = false;
+                self.set(&dest, Rvalue::Use(Operand::Copy(val.with(Proj::Field(0)))));
+            }
             ExprKind::Unary { op, operand } => {
                 let x = self.deref_operand(operand);
                 let op = match op {
@@ -2025,7 +2452,8 @@ impl Builder<'_> {
                     .iter()
                     .map(|&l| {
                         let ty = self.local_ty(l);
-                        self.read(Place::local(self.local(l)), ty)
+                        let p = self.local_place(l);
+                        self.read(p, ty)
                     })
                     .collect();
                 let shots = self.operand(shots);
@@ -2102,7 +2530,20 @@ impl Builder<'_> {
                     body_block,
                 );
                 let scope_mark = self.linear_scope.len();
-                self.loops.push((head, exit, scope_mark));
+                let ctrl_depth = self.ctrl_stack.len();
+                self.loops.push((head, exit, scope_mark, ctrl_depth, None));
+                self.diverged = false;
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(head), exit);
+            }
+            ExprKind::Loop(body) => {
+                let (head, exit) = (self.new_block(), self.new_block());
+                self.terminate_into(Terminator::Goto(head), head);
+                let scope_mark = self.linear_scope.len();
+                let ctrl_depth = self.ctrl_stack.len();
+                self.loops.push((head, exit, scope_mark, ctrl_depth, dest));
                 self.diverged = false;
                 self.block_into(body, None);
                 self.loops.pop();
@@ -2110,17 +2551,240 @@ impl Builder<'_> {
                 self.terminate_into(Terminator::Goto(head), exit);
             }
             ExprKind::For {
-                start, end, body, ..
-            } => self.for_loop(id, start, end, body),
+                start,
+                end,
+                inclusive,
+                body,
+                ..
+            } => self.for_loop(id, start, end, inclusive, body),
+            ExprKind::ForEach { iter, body, .. } => self.for_each_loop(id, iter, body),
             ExprKind::Ctrl { controls, body } => {
-                let places = ast
-                    .list(controls)
-                    .iter()
-                    .map(|&c| self.place_deref(c))
-                    .collect();
-                self.push(Stmt::CtrlPush(places));
+                let mut places = Vec::new();
+                let mut typed_places = Vec::new();
+                let mut negated = Vec::new();
+                for &c in ast.list(controls) {
+                    let place = self.place_deref(c.expr);
+                    let raw_ty = self.ty(c.expr);
+                    let base_ty = self.types.deref(raw_ty);
+                    if c.negated {
+                        negated.push(place.clone());
+                    }
+                    typed_places.push((place.clone(), base_ty));
+                    places.push(place);
+                }
+                self.push(Stmt::CtrlPush {
+                    controls: places,
+                    negated: negated.clone(),
+                });
+                self.ctrl_stack.push((typed_places, negated));
                 self.block_into(body, None);
+                self.ctrl_stack.pop();
                 self.push(Stmt::CtrlPop);
+            }
+        }
+    }
+
+    /// Lowers `for x in iterable { … }` for arrays, `Vec<T>`, and `std::iter::Iterator`.
+    fn for_each_loop(&mut self, id: ExprId, iter: ExprId, body: ast::BlockId) {
+        let Res::Local(var_local) = self.typed.res[id.index()] else {
+            return;
+        };
+        let iter_ty = self.ty(iter);
+        let base_ty = self.types.deref(iter_ty);
+        let mark = self.linear_scope.len();
+        let ctrl_depth = self.ctrl_stack.len();
+        let var_ir = self.declare(var_local);
+        let var_place = Place::local(var_ir);
+
+        match *self.types.kind(base_ty) {
+            TyKind::Array(_, len) => {
+                let arr_place = self.qubit_place(iter);
+                let idx = self.temp(Ty::INT);
+                self.assign(idx.clone(), Rvalue::Use(Operand::Const(Const::Int(0))));
+                let head = self.new_block();
+                let body_block = self.new_block();
+                let step = self.new_block();
+                let exit = self.new_block();
+                self.terminate_into(Terminator::Goto(head), head);
+                let cond = self.temp(Ty::BOOL);
+                self.assign(
+                    cond.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Lt,
+                        Operand::Copy(idx.clone()),
+                        Operand::Const(Const::Int(len as i64)),
+                    ),
+                );
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: Operand::Copy(cond),
+                        then: body_block,
+                        otherwise: exit,
+                        control: None,
+                    },
+                    body_block,
+                );
+                let elem_place = arr_place.with(Proj::Index(Operand::Copy(idx.clone())));
+                self.assign(var_place, Rvalue::Use(Operand::Copy(elem_place)));
+                self.loops.push((step, exit, mark, ctrl_depth, None));
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(step), step);
+                self.assign(
+                    idx.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Add,
+                        Operand::Copy(idx),
+                        Operand::Const(Const::Int(1)),
+                    ),
+                );
+                self.terminate_into(Terminator::Goto(head), exit);
+                self.linear_scope.truncate(mark);
+            }
+            TyKind::Vec(_) => {
+                let v_op = self.value_operand(iter);
+                let vec_tmp = self.temp(base_ty);
+                self.assign(vec_tmp.clone(), Rvalue::Use(v_op));
+                let len_tmp = self.temp(Ty::INT);
+                self.push(Stmt::StdCall {
+                    op: StdOp::VecLen,
+                    args: vec![(Operand::Copy(vec_tmp.clone()), base_ty)],
+                    dest: Some((len_tmp.clone(), Ty::INT)),
+                });
+                let idx = self.temp(Ty::INT);
+                self.assign(idx.clone(), Rvalue::Use(Operand::Const(Const::Int(0))));
+                let head = self.new_block();
+                let body_block = self.new_block();
+                let step = self.new_block();
+                let exit = self.new_block();
+                self.terminate_into(Terminator::Goto(head), head);
+                let cond = self.temp(Ty::BOOL);
+                self.assign(
+                    cond.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Lt,
+                        Operand::Copy(idx.clone()),
+                        Operand::Copy(len_tmp),
+                    ),
+                );
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: Operand::Copy(cond),
+                        then: body_block,
+                        otherwise: exit,
+                        control: None,
+                    },
+                    body_block,
+                );
+                let elem_ty = self.local_ty(var_local);
+                self.push(Stmt::StdCall {
+                    op: StdOp::VecIndex,
+                    args: vec![
+                        (Operand::Copy(vec_tmp), base_ty),
+                        (Operand::Copy(idx.clone()), Ty::INT),
+                    ],
+                    dest: Some((var_place, elem_ty)),
+                });
+                self.loops.push((step, exit, mark, ctrl_depth, None));
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(step), step);
+                self.assign(
+                    idx.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Add,
+                        Operand::Copy(idx),
+                        Operand::Const(Const::Int(1)),
+                    ),
+                );
+                self.terminate_into(Terminator::Goto(head), exit);
+                self.linear_scope.truncate(mark);
+            }
+            _ => {
+                // `std::iter::Iterator::next(mut self) -> Option<Item>`
+                let Some(Callee::Fn(next_fn)) = self.typed.callees[id.index()] else {
+                    return;
+                };
+                let func = self.func(next_fn, id);
+                let it_place = if self.is_ref(iter_ty) {
+                    self.qubit_place(iter)
+                } else {
+                    let tmp = self.temp(base_ty);
+                    self.expr_into(iter, Some(tmp.clone()));
+                    tmp
+                };
+                let mut_it_ty = self.types.reference(true, base_ty);
+                let mut_it_ref = self.temp(mut_it_ty);
+                let targs: Vec<Ty> = self
+                    .typed
+                    .type_args
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| self.subst(t))
+                    .collect();
+                let opt_ty = self.types.subst(
+                    self.typed.fns[next_fn.index()].sig.ret,
+                    &self.typed.fns[next_fn.index()].generics,
+                    &targs,
+                );
+                let opt_ty = noev_sema::check::normalize(&self.typed.impls, self.types, opt_ty);
+                let opt_tmp = self.temp(opt_ty);
+                let head = self.new_block();
+                let check = self.new_block();
+                let body_block = self.new_block();
+                let exit = self.new_block();
+                self.terminate_into(Terminator::Goto(head), head);
+                self.assign(
+                    mut_it_ref.clone(),
+                    Rvalue::Ref {
+                        mutable: true,
+                        place: it_place,
+                    },
+                );
+                self.terminate_into(
+                    Terminator::Call {
+                        func,
+                        args: vec![Operand::Copy(mut_it_ref)],
+                        dest: opt_tmp.clone(),
+                        adjoint: false,
+                        next: check,
+                    },
+                    check,
+                );
+                let tag = self.temp(Ty::INT);
+                self.assign(tag.clone(), Rvalue::Tag(Operand::Copy(opt_tmp.clone())));
+                let is_some = self.compare(Operand::Copy(tag), Operand::Const(Const::Int(0)));
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: is_some,
+                        then: body_block,
+                        otherwise: exit,
+                        control: None,
+                    },
+                    body_block,
+                );
+                let elem_ty = self.local_ty(var_local);
+                let payload = opt_tmp.with(Proj::Field(0));
+                let payload_op = if self.types.linearity(elem_ty) != noev_sema::ty::Kind::Copyable {
+                    Operand::Move(payload)
+                } else {
+                    Operand::Copy(payload)
+                };
+                self.moved.retain(|(l, _)| *l != var_local);
+                self.assign(var_place, Rvalue::Use(payload_op));
+                self.loops.push((head, exit, mark, ctrl_depth, None));
+                self.block_into(body, None);
+                self.loops.pop();
+                if !self.diverged {
+                    self.release_scope(mark);
+                }
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(head), exit);
+                self.linear_scope.truncate(mark);
             }
         }
     }
@@ -2258,15 +2922,25 @@ impl Builder<'_> {
         }
     }
 
+    /// Extracts the ket label text, falling back to `|0…0>` for synthetic stdlib kets whose spans
+    /// are empty.
+    fn ket_state(&self, span: Span, qubits: u32, zero: bool) -> String {
+        if span.len() >= 2 {
+            self.text(span)[1..span.len() as usize - 1].to_string()
+        } else if zero {
+            "0".repeat(qubits as usize)
+        } else {
+            String::new()
+        }
+    }
+
     /// A preparation: a ket's fixed labels, or a call with classical arguments.
     fn prep(&mut self, prep: ExprId) -> Option<Prep> {
         let ast = self.ast;
         match ast.expr(prep).kind {
-            ExprKind::Ket { .. } => {
+            ExprKind::Ket { qubits, zero, .. } => {
                 let span = ast.expr(prep).span;
-                Some(Prep::Ket(
-                    self.text(span)[1..span.len() as usize - 1].to_string(),
-                ))
+                Some(Prep::Ket(self.ket_state(span, qubits, zero)))
             }
             ExprKind::Call { args, .. } => {
                 let Some(Callee::Fn(f)) = self.typed.callees[prep.index()] else {
@@ -2310,7 +2984,14 @@ impl Builder<'_> {
         self.terminate_into(Terminator::Goto(join), join);
     }
 
-    fn for_loop(&mut self, id: ExprId, start: ExprId, end: ExprId, body: ast::BlockId) {
+    fn for_loop(
+        &mut self,
+        id: ExprId,
+        start: ExprId,
+        end: ExprId,
+        inclusive: bool,
+        body: ast::BlockId,
+    ) {
         let Res::Local(var) = self.typed.res[id.index()] else {
             return;
         };
@@ -2329,13 +3010,14 @@ impl Builder<'_> {
         );
         self.terminate_into(Terminator::Goto(head), head);
         let more = self.temp(Ty::BOOL);
+        let cmp = if inclusive {
+            ast::BinaryOp::Le
+        } else {
+            ast::BinaryOp::Lt
+        };
         self.assign(
             more.clone(),
-            Rvalue::Binary(
-                ast::BinaryOp::Lt,
-                Operand::Copy(counter.clone()),
-                Operand::Copy(end),
-            ),
+            Rvalue::Binary(cmp, Operand::Copy(counter.clone()), Operand::Copy(end)),
         );
         self.terminate_into(
             Terminator::Branch {
@@ -2353,7 +3035,8 @@ impl Builder<'_> {
             Rvalue::Use(Operand::Copy(counter.clone())),
         );
         let scope_mark = self.linear_scope.len();
-        self.loops.push((step, exit, scope_mark));
+        let ctrl_depth = self.ctrl_stack.len();
+        self.loops.push((step, exit, scope_mark, ctrl_depth, None));
         self.diverged = false;
         self.block_into(body, None);
         self.loops.pop();
@@ -2412,7 +3095,7 @@ impl Builder<'_> {
                 None => {
                     let local = self.shorthand_local(init.name);
                     let ty = self.local_ty(local);
-                    self.read(Place::local(self.local(local)), ty)
+                    self.read(self.local_place(local), ty)
                 }
             };
             values[index] = Some(op);
@@ -2433,11 +3116,14 @@ impl Builder<'_> {
     }
 
     fn shorthand_local(&self, name: noev_syntax::Symbol) -> LocalId {
-        // The most recently declared visible local with this name.
+        // The most recently declared visible local or closure capture with this name.
         (0..self.locals.len())
             .rev()
             .map(LocalId::from_index)
-            .find(|&l| self.locals[l.index()].is_some() && self.typed.local(l).name == name)
+            .find(|&l| {
+                (self.locals[l.index()].is_some() || self.capture_places.contains_key(&l))
+                    && self.typed.local(l).name == name
+            })
             .expect("checked: the variable exists")
     }
 }
@@ -2475,6 +3161,16 @@ impl Builder<'_> {
                 .first()
                 .expect("`measure`");
             return self.measure_into(dest, source, self_ty, measure);
+        }
+        // `std::convert::From::from` on a built-in type in generic code is a built-in conversion.
+        if let Callee::Fn(f) = callee
+            && let Some(target) = self.builtin_from(f, id)
+        {
+            let op = self.operand(args[0]);
+            if let Some(dest) = dest {
+                self.assign(dest, Rvalue::Convert(target, op));
+            }
+            return;
         }
         // A `std::ops` or `std::cmp` trait's function on a built-in type is its built-in operator.
         if let Callee::Fn(f) = callee
@@ -2524,17 +3220,69 @@ impl Builder<'_> {
                     self.temp(ty)
                 });
                 let next = self.new_block();
-                let func = self.func(f, id);
-                self.terminate_into(
-                    Terminator::Call {
-                        func,
-                        args: ops,
-                        dest,
-                        adjoint,
+                // Custom adjoint (`unsafe rev fn f(...) adj = inv`) replaces `adj f(...)` directly.
+                if adjoint && let Some(inv) = self.typed.fns[f.index()].adj_fn {
+                    let func = self.func(inv, id);
+                    self.terminate_into(
+                        Terminator::Call {
+                            func,
+                            args: ops,
+                            dest,
+                            adjoint: false,
+                            next,
+                        },
                         next,
-                    },
-                    next,
-                );
+                    );
+                } else if !adjoint
+                    && let Some(cfn) = self.typed.fns[f.index()].ctrl_fn
+                    && self.ctrl_stack.len() == 1
+                    && self.ctrl_stack[0].0.len() == 1
+                    && self.ctrl_stack[0].0[0].1 == Ty::QUBIT
+                    && self.ctrl_stack[0].1.is_empty()
+                {
+                    // Custom single-control (`unsafe rev fn f(...) ctrl = cfn`).
+                    let ctrl_place = self.ctrl_stack[0].0[0].0.clone();
+                    self.push(Stmt::CtrlPop);
+                    let ref_qubit = self.types.reference(false, Ty::QUBIT);
+                    let ctrl_ref = self.temp(ref_qubit);
+                    self.assign(
+                        ctrl_ref.clone(),
+                        Rvalue::Ref {
+                            mutable: false,
+                            place: ctrl_place.clone(),
+                        },
+                    );
+                    let mut ctrl_ops = Vec::with_capacity(1 + ops.len());
+                    ctrl_ops.push(Operand::Copy(ctrl_ref));
+                    ctrl_ops.extend(ops);
+                    let func = self.func(cfn, id);
+                    self.terminate_into(
+                        Terminator::Call {
+                            func,
+                            args: ctrl_ops,
+                            dest,
+                            adjoint: false,
+                            next,
+                        },
+                        next,
+                    );
+                    self.push(Stmt::CtrlPush {
+                        controls: vec![ctrl_place],
+                        negated: Vec::new(),
+                    });
+                } else {
+                    let func = self.func(f, id);
+                    self.terminate_into(
+                        Terminator::Call {
+                            func,
+                            args: ops,
+                            dest,
+                            adjoint,
+                            next,
+                        },
+                        next,
+                    );
+                }
             }
             Callee::FnPtr => {
                 let ExprKind::Call {
@@ -2556,6 +3304,74 @@ impl Builder<'_> {
                         callee: callee_op,
                         args: ops,
                         dest,
+                        next,
+                    },
+                    next,
+                );
+            }
+            Callee::CallFn { kind } => {
+                let ExprKind::Call {
+                    callee: callee_expr,
+                    ..
+                } = self.ast.expr(id).kind
+                else {
+                    unreachable!("Callee::CallFn only comes from ExprKind::Call");
+                };
+                let callee_ty = self.ty(callee_expr);
+                let base_ty = self.types.deref(callee_ty);
+                let TyKind::Struct(s) = *self.types.kind(base_ty) else {
+                    unreachable!("closure call must resolve to a concrete closure struct");
+                };
+                let def = &self.types.structs[s.index()];
+                let template = def.template.unwrap_or(s);
+                let env_args = def.args.clone();
+                let cid = self.typed.closure_by_struct[&template];
+                let func = self.closure_func(cid, env_args, kind);
+                let env_op = match kind {
+                    FnKind::FnOnce => self.operand(callee_expr),
+                    FnKind::Fn | FnKind::FnMut => {
+                        let mutable = kind == FnKind::FnMut;
+                        if let TyKind::Ref { mutable: m, .. } = *self.types.kind(callee_ty)
+                            && (m == mutable || (!mutable && m))
+                        {
+                            if m == mutable {
+                                self.operand(callee_expr)
+                            } else {
+                                let place = self.place_deref(callee_expr);
+                                let ref_ty = self.types.reference(false, base_ty);
+                                let temp = self.temp(ref_ty);
+                                self.assign(
+                                    temp.clone(),
+                                    Rvalue::Ref {
+                                        mutable: false,
+                                        place,
+                                    },
+                                );
+                                Operand::Copy(temp)
+                            }
+                        } else {
+                            let place = self.lend_target(callee_expr);
+                            let ref_ty = self.types.reference(mutable, base_ty);
+                            let temp = self.temp(ref_ty);
+                            self.assign(temp.clone(), Rvalue::Ref { mutable, place });
+                            Operand::Copy(temp)
+                        }
+                    }
+                };
+                let mut ops = Vec::with_capacity(1 + args.len());
+                ops.push(env_op);
+                ops.extend(args.iter().map(|&a| self.operand(a)));
+                let dest = dest.unwrap_or_else(|| {
+                    let ty = self.ty(id);
+                    self.temp(ty)
+                });
+                let next = self.new_block();
+                self.terminate_into(
+                    Terminator::Call {
+                        func,
+                        args: ops,
+                        dest,
+                        adjoint,
                         next,
                     },
                     next,
@@ -2675,13 +3491,91 @@ impl Builder<'_> {
                 let register = self.operand(first);
                 self.set(&dest, Rvalue::Amplitudes(register));
             }
-            Builtin::Measure => {
+            Builtin::Split => {
+                let Some(first) = first else { return };
+                let ret_ty = self.ty(id);
+                let TyKind::Tuple(elems) = self.types.kind(ret_ty).clone() else {
+                    return;
+                };
+                let (TyKind::Array(elem_ty, k), TyKind::Array(_, rem)) = (
+                    self.types.kind(elems[0]).clone(),
+                    self.types.kind(elems[1]).clone(),
+                ) else {
+                    return;
+                };
+                let arr = self.qubit_place(first);
+                let linear = self.types.linearity(elem_ty) != noev_sema::ty::Kind::Copyable;
+                let take = |idx: u64| {
+                    let p = arr.with(Proj::Index(Operand::Const(Const::Int(idx as i64))));
+                    if linear {
+                        Operand::Move(p)
+                    } else {
+                        Operand::Copy(p)
+                    }
+                };
+                let left_ops: Vec<Operand> = (0..k).map(&take).collect();
+                let right_ops: Vec<Operand> = (k..k + rem).map(&take).collect();
+                let left_tmp = self.temp(elems[0]);
+                self.assign(left_tmp.clone(), Rvalue::Aggregate(left_ops));
+                let right_tmp = self.temp(elems[1]);
+                self.assign(right_tmp.clone(), Rvalue::Aggregate(right_ops));
+                let tuple = Rvalue::Aggregate(vec![
+                    if linear {
+                        Operand::Move(left_tmp)
+                    } else {
+                        Operand::Copy(left_tmp)
+                    },
+                    if linear {
+                        Operand::Move(right_tmp)
+                    } else {
+                        Operand::Copy(right_tmp)
+                    },
+                ]);
+                self.set(&dest, tuple);
+            }
+            Builtin::Concat => {
+                let (Some(first), Some(&second)) = (first, rest.first()) else {
+                    return;
+                };
+                let a_ty = self.ty(first);
+                let a_ty = self.types.deref(a_ty);
+                let b_ty = self.ty(second);
+                let b_ty = self.types.deref(b_ty);
+                let (TyKind::Array(elem_ty, na), TyKind::Array(_, nb)) =
+                    (self.types.kind(a_ty).clone(), self.types.kind(b_ty).clone())
+                else {
+                    return;
+                };
+                let pa = self.qubit_place(first);
+                let pb = self.qubit_place(second);
+                let linear = self.types.linearity(elem_ty) != noev_sema::ty::Kind::Copyable;
+                let mut ops = Vec::with_capacity((na + nb) as usize);
+                for idx in 0..na {
+                    let p = pa.with(Proj::Index(Operand::Const(Const::Int(idx as i64))));
+                    ops.push(if linear {
+                        Operand::Move(p)
+                    } else {
+                        Operand::Copy(p)
+                    });
+                }
+                for idx in 0..nb {
+                    let p = pb.with(Proj::Index(Operand::Const(Const::Int(idx as i64))));
+                    ops.push(if linear {
+                        Operand::Move(p)
+                    } else {
+                        Operand::Copy(p)
+                    });
+                }
+                self.set(&dest, Rvalue::Aggregate(ops));
+            }
+            Builtin::Measure | Builtin::MeasureReset => {
                 let Some(first) = first else { return };
                 let target = self.qubit_place(first);
                 let dest = dest.unwrap_or_else(|| {
                     let ty = self.ty(id);
                     self.temp(ty)
                 });
+                let is_reset = matches!(builtin, Builtin::MeasureReset);
                 match *({
                     let ty = self.ty(first);
                     let ty = self.types.deref(ty);
@@ -2690,16 +3584,34 @@ impl Builder<'_> {
                     TyKind::Array(_, len) => {
                         for k in 0..len {
                             let index = Proj::Index(Operand::Const(Const::Int(k as i64)));
-                            self.push(Stmt::Measure {
-                                dest: dest.with(index.clone()),
-                                qubit: target.with(index),
-                            });
+                            let stmt = if is_reset {
+                                Stmt::MeasureReset {
+                                    dest: dest.with(index.clone()),
+                                    qubit: target.with(index),
+                                }
+                            } else {
+                                Stmt::Measure {
+                                    dest: dest.with(index.clone()),
+                                    qubit: target.with(index),
+                                }
+                            };
+                            self.push(stmt);
                         }
                     }
-                    _ => self.push(Stmt::Measure {
-                        dest,
-                        qubit: target,
-                    }),
+                    _ => {
+                        let stmt = if is_reset {
+                            Stmt::MeasureReset {
+                                dest,
+                                qubit: target,
+                            }
+                        } else {
+                            Stmt::Measure {
+                                dest,
+                                qubit: target,
+                            }
+                        };
+                        self.push(stmt);
+                    }
                 }
             }
             // The standard library's `measure_in`: into the Z basis (X: `h`; Y: `adj s`, `h`),

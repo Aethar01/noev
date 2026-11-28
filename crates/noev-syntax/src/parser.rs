@@ -188,6 +188,12 @@ impl<'a> Parser<'a> {
         matches!(self.nth(n).kind, TokenKind::Ident | TokenKind::SelfValue)
     }
 
+    /// Whether the token `n` ahead can start a `ctrl` control (`a` or `!a`).
+    fn nth_starts_ctrl_item(&self, n: usize) -> bool {
+        self.nth_starts_place(n)
+            || (self.nth(n).kind == TokenKind::Bang && self.nth_starts_place(n + 1))
+    }
+
     fn at_statement_end(&self) -> bool {
         use TokenKind::*;
         matches!(self.kind(), Newline | Semi | RBrace | Eof)
@@ -485,6 +491,20 @@ impl Parser<'_> {
                     ty,
                 }
             }
+            TokenKind::Ident if self.nth_is_word(0, "const") => {
+                self.bump();
+                let (name, name_span) = self.name("a constant name");
+                self.expect(TokenKind::Colon, "`:` and the constant's type");
+                let ty = self.ty();
+                self.expect(TokenKind::Eq, "`=` and the constant's value");
+                let value = self.expr();
+                ItemKind::Const {
+                    name,
+                    name_span,
+                    ty,
+                    value,
+                }
+            }
             TokenKind::Trait => self.trait_def(),
             TokenKind::Impl => self.impl_def(),
             TokenKind::Extern => {
@@ -717,6 +737,32 @@ impl Parser<'_> {
             self.ty()
         });
         generics.wheres = self.where_clause();
+        let mut adj_fn = None;
+        let mut ctrl_fn = None;
+        loop {
+            if self.nth_is_word(0, "adj") && self.nth(1).kind == TokenKind::Eq {
+                let clause_span = self.bump().span;
+                self.bump(); // `=`
+                let (target, tspan) = self.name("an adjoint function name");
+                adj_fn = Some((target, clause_span.to(tspan)));
+                self.eat(TokenKind::Comma);
+            } else if self.nth_is_word(0, "ctrl") && self.nth(1).kind == TokenKind::Eq {
+                let clause_span = self.bump().span;
+                self.bump(); // `=`
+                let (target, tspan) = self.name("a controlled function name");
+                ctrl_fn = Some((target, clause_span.to(tspan)));
+                self.eat(TokenKind::Comma);
+            } else {
+                break;
+            }
+        }
+        if (adj_fn.is_some() || ctrl_fn.is_some()) && !(is_unsafe && is_rev) {
+            let clause_span = adj_fn.or(ctrl_fn).map_or(name_span, |(_, s)| s);
+            self.error(
+                clause_span,
+                "custom `adj` or `ctrl` clauses are only allowed on `unsafe rev fn`",
+            );
+        }
         let body = if needs_body || self.at(TokenKind::LBrace) {
             self.skip_newlines();
             Some(self.block())
@@ -737,6 +783,8 @@ impl Parser<'_> {
             receiver,
             params,
             ret,
+            adj_fn,
+            ctrl_fn,
             body,
             span,
         })
@@ -1161,6 +1209,41 @@ impl Parser<'_> {
                 }
             }
             self.close_angle();
+        } else if self.eat(LParen) {
+            // Function-trait shorthand: `Fn(A, B) -> R` desugars to `Fn<(A, B), Output = R>`.
+            let args_start = self.prev_span();
+            let tuple_mark = self.ast.mark::<TypeId>();
+            while !matches!(self.kind(), RParen | Eof) {
+                let ty = self.ty();
+                self.ast.push_to(ty);
+                if !self.eat(Comma) {
+                    break;
+                }
+            }
+            self.expect(RParen, "`)`");
+            let params = self.ast.finish(tuple_mark);
+            let args_ty = self.ast.push_type(TypeExpr {
+                kind: if params.is_empty() {
+                    TypeKind::Unit
+                } else {
+                    TypeKind::Tuple(params)
+                },
+                span: args_start.to(self.prev_span()),
+            });
+            self.ast.push_to(BoundArg::Type(args_ty));
+            let ret_ty = if self.eat(Arrow) {
+                self.ty()
+            } else {
+                self.ast.push_type(TypeExpr {
+                    kind: TypeKind::Unit,
+                    span: self.prev_span(),
+                })
+            };
+            let output_name = self.ast.symbols.intern("Output");
+            self.ast.push_to(BoundArg::Assoc {
+                name: output_name,
+                ty: ret_ty,
+            });
         }
         Bound {
             path,
@@ -1287,6 +1370,11 @@ impl Parser<'_> {
                 };
                 self.expect(RBracket, "`]`");
                 TypeKind::Array { elem, len }
+            }
+            Impl => {
+                self.bump();
+                let bounds = self.bounds();
+                TypeKind::ImplTrait(bounds)
             }
             Extern => {
                 self.bump();
@@ -1497,6 +1585,27 @@ impl Parser<'_> {
     }
 
     fn pat(&mut self) -> PatId {
+        let start = self.span();
+        // Allow an optional leading `|` (e.g. `| A | B => …`).
+        self.eat(TokenKind::Pipe);
+        let first = self.single_pat();
+        if !self.at(TokenKind::Pipe) {
+            return first;
+        }
+        let mark = self.ast.mark::<PatId>();
+        self.ast.push_to(first);
+        while self.eat(TokenKind::Pipe) {
+            let alt = self.single_pat();
+            self.ast.push_to(alt);
+        }
+        let alts = self.ast.finish(mark);
+        self.ast.push_pat(Pat {
+            kind: PatKind::Or(alts),
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    fn single_pat(&mut self) -> PatId {
         use TokenKind::*;
         let start = self.span();
         let kind = match self.kind() {
@@ -1656,7 +1765,8 @@ impl Parser<'_> {
             }
             Break => {
                 self.bump();
-                StmtKind::Break
+                let value = (!self.at_statement_end()).then(|| self.expr());
+                StmtKind::Break(value)
             }
             Continue => {
                 self.bump();
@@ -1832,9 +1942,21 @@ impl Parser<'_> {
                 let operand = self.unary();
                 self.push(ExprKind::Unary { op, operand }, start)
             }
+            Ident if self.nth_is_word(0, "mv") && matches!(self.nth(1).kind, Pipe | OrOr) => {
+                self.bump();
+                self.closure(true, start)
+            }
+            Pipe | OrOr => self.closure(false, start),
             Ident if self.nth_is_word(0, "mv") && self.nth_starts_place(1) => self.own(OwnKind::Mv),
             Ref if self.nth_starts_place(1) => self.own(OwnKind::Ref),
             Mut if self.nth_starts_place(1) => self.own(OwnKind::Mut),
+            Ident if self.nth_is_word(0, "adj") && self.nth(1).kind == LBrace => {
+                self.bump();
+                let block_start = self.span();
+                let block = self.block();
+                let block_expr = self.push(ExprKind::Block(block), block_start);
+                self.push(ExprKind::Adj(block_expr), start)
+            }
             Ident if self.nth_is_word(0, "adj") && self.nth_starts_place(1) => {
                 self.bump();
                 let call = self.postfix();
@@ -1914,24 +2036,81 @@ impl Parser<'_> {
 
     fn method_calls(&mut self, mut receiver: ExprId) -> ExprId {
         let start = self.span_of(receiver);
-        while self.at(TokenKind::Dot)
-            && self.nth(1).kind == TokenKind::Ident
-            && self.nth(2).kind == TokenKind::LParen
-        {
-            self.bump();
-            let span = self.bump().span;
-            let method = self.intern(span);
-            let args = self.args();
-            receiver = self.push(
-                ExprKind::MethodCall {
-                    receiver,
-                    method,
-                    args,
-                },
-                start,
-            );
+        loop {
+            if self.at(TokenKind::Dot)
+                && self.nth(1).kind == TokenKind::Ident
+                && self.nth(2).kind == TokenKind::LParen
+            {
+                self.bump();
+                let span = self.bump().span;
+                let method = self.intern(span);
+                let args = self.args();
+                receiver = self.push(
+                    ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                    },
+                    start,
+                );
+            } else if self.at(TokenKind::LParen) {
+                let args = self.args();
+                receiver = self.push(
+                    ExprKind::Call {
+                        callee: receiver,
+                        args,
+                    },
+                    start,
+                );
+            } else if self.eat(TokenKind::Question) {
+                receiver = self.push(ExprKind::Try(receiver), start);
+            } else {
+                break;
+            }
         }
         receiver
+    }
+
+    /// `[mv] |x, y: Int| [-> R] body` or `[mv] || [-> R] body`.
+    fn closure(&mut self, is_move: bool, start: Span) -> ExprId {
+        use TokenKind::*;
+        let mark = self.ast.mark::<ClosureParam>();
+        if !self.eat(OrOr) {
+            self.expect(Pipe, "`|`");
+            while !matches!(self.kind(), Pipe | Eof) {
+                let pstart = self.span();
+                let (name, name_span) = self.name("a parameter name");
+                let ty = self.eat(Colon).then(|| self.ty());
+                self.ast.push_to(ClosureParam {
+                    name,
+                    name_span,
+                    ty,
+                    span: pstart.to(self.prev_span()),
+                });
+                if !self.eat(Comma) {
+                    break;
+                }
+            }
+            self.expect(Pipe, "`|`");
+        }
+        let params = self.ast.finish(mark);
+        let ret = self.eat(Arrow).then(|| self.ty());
+        let body = if self.at(LBrace) {
+            let bs = self.span();
+            let b = self.block();
+            self.push(ExprKind::Block(b), bs)
+        } else {
+            self.expr()
+        };
+        self.push(
+            ExprKind::Closure {
+                is_move,
+                params,
+                ret,
+                body,
+            },
+            start,
+        )
     }
 
     fn tuple_index(&mut self) -> u32 {
@@ -2021,6 +2200,10 @@ impl Parser<'_> {
                     let args = self.args();
                     expr = self.push(ExprKind::Call { callee: expr, args }, start);
                 }
+                Question => {
+                    self.bump();
+                    expr = self.push(ExprKind::Try(expr), start);
+                }
                 _ => return expr,
             }
         }
@@ -2066,7 +2249,7 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Str(self.string_parts(start))
             }
-            Ident if self.nth_is_word(0, "ctrl") && self.nth_starts_place(1) => {
+            Ident if self.nth_is_word(0, "ctrl") && self.nth_starts_ctrl_item(1) => {
                 return self.ctrl();
             }
             Ident if self.nth_is_word(0, "with") && self.nth(1).kind == LBrace => {
@@ -2089,6 +2272,11 @@ impl Parser<'_> {
                 self.skip_newlines();
                 let body = self.block();
                 ExprKind::While { cond, body }
+            }
+            Loop => {
+                self.bump();
+                self.skip_newlines();
+                ExprKind::Loop(self.block())
             }
             For => return self.for_expr(),
             Match => return self.match_expr(),
@@ -2307,11 +2495,17 @@ impl Parser<'_> {
                 }
                 let arm_start = self.span();
                 let pat = self.pat();
+                let guard = self.eat(TokenKind::If).then(|| self.expr());
                 self.expect(TokenKind::FatArrow, "`=>` and the arm's value");
                 self.skip_newlines();
                 let body = self.expr();
                 let span = arm_start.to(self.prev_span());
-                self.ast.push_to(Arm { pat, body, span });
+                self.ast.push_to(Arm {
+                    pat,
+                    guard,
+                    body,
+                    span,
+                });
                 if !matches!(
                     self.kind(),
                     TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace
@@ -2333,15 +2527,42 @@ impl Parser<'_> {
         let (var, _) = self.name("a loop variable");
         self.expect(TokenKind::In, "`in`");
         let range_start = self.expr_no_struct();
-        self.expect(TokenKind::DotDot, "`..` and the end of the range");
-        let range_end = self.expr_no_struct();
+        if self.eat(TokenKind::DotDotEq) {
+            let range_end = self.expr_no_struct();
+            self.skip_newlines();
+            let body = self.block();
+            return self.push(
+                ExprKind::For {
+                    var,
+                    start: range_start,
+                    end: range_end,
+                    inclusive: true,
+                    body,
+                },
+                start,
+            );
+        }
+        if self.eat(TokenKind::DotDot) {
+            let range_end = self.expr_no_struct();
+            self.skip_newlines();
+            let body = self.block();
+            return self.push(
+                ExprKind::For {
+                    var,
+                    start: range_start,
+                    end: range_end,
+                    inclusive: false,
+                    body,
+                },
+                start,
+            );
+        }
         self.skip_newlines();
         let body = self.block();
         self.push(
-            ExprKind::For {
+            ExprKind::ForEach {
                 var,
-                start: range_start,
-                end: range_end,
+                iter: range_start,
                 body,
             },
             start,
@@ -2351,10 +2572,11 @@ impl Parser<'_> {
     fn ctrl(&mut self) -> ExprId {
         let start = self.span();
         self.bump();
-        let mark = self.ast.mark::<ExprId>();
+        let mark = self.ast.mark::<CtrlControl>();
         loop {
-            let control = self.place();
-            self.ast.push_to(control);
+            let negated = self.eat(TokenKind::Bang);
+            let expr = self.place();
+            self.ast.push_to(CtrlControl { expr, negated });
             if !self.eat(TokenKind::Comma) {
                 break;
             }

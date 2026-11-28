@@ -224,6 +224,8 @@ pools! {
     where_preds: WherePred,
     assoc_types: AssocType,
     borrow_places: BorrowPlace,
+    ctrl_controls: CtrlControl,
+    closure_params: ClosureParam,
 }
 
 /// The variants of `Option` and `Result`, named without their enum: alone, each is a path
@@ -415,6 +417,347 @@ pub struct BackendError {
 pub trait Backend {
     fn target(ref self) -> Target
     fn run(mut self, circuit: ref Circuit, shots: Int) -> Result<Shots, BackendError>
+}
+";
+
+/// The prelude's function traits (`spec/types.md` §6): `FnOnce`, `FnMut`, `Fn`.
+const STD_FN: &str = "
+pub trait FnOnce<Args> {
+    type Output
+}
+pub trait FnMut<Args> {
+    type Output
+}
+pub trait Fn<Args> {
+    type Output
+}
+";
+
+/// The standard library's `std::quantum` module (`spec/std.md` §7): standard quantum
+/// interfaces (`Oracle`, `Ansatz`, `Hamiltonian`) and generic reversible algorithms.
+const STD_QUANTUM: &str = "
+pub trait Oracle<const N: Int> {
+    rev fn apply(ref self, r: mut [Qubit; N])
+}
+
+pub trait Ansatz<const N: Int, const P: Int> {
+    rev fn prepare(ref self, params: [Float; P], r: mut [Qubit; N])
+}
+
+pub trait Hamiltonian {
+    fn observable(ref self) -> Observable
+}
+
+pub fn prepare_ansatz<const N: Int, const P: Int, A: Ansatz<N, P>>(
+    ansatz: ref A,
+    params: [Float; P],
+) -> [Qubit; N] {
+    let mut r = [|0>; N]
+    ansatz.prepare(params, mut r)
+    mv r
+}
+
+pub fn vqe_energy<const N: Int, const P: Int, A: Ansatz<N, P>, H: Hamiltonian>(
+    ansatz: ref A,
+    params: [Float; P],
+    h: ref H,
+) -> Float {
+    let obs = h.observable()
+    <prepare_ansatz::<N, P, A>(ansatz, params)| obs |prepare_ansatz::<N, P, A>(ansatz, params)>
+}
+
+pub fn uniform<const N: Int>() -> [Qubit; N] {
+    let mut r = [|0>; N]
+    for i in 0..N {
+        r[i].h()
+    }
+    mv r
+}
+
+pub rev fn qft<const N: Int>(r: mut [Qubit; N]) {
+    for i in 0..N {
+        r[i].h()
+        for j in i + 1..N {
+            ctrl r[j] {
+                r[i].p(Float::PI / Float(1 << (j - i)))
+            }
+        }
+    }
+}
+
+pub rev fn iqft<const N: Int>(r: mut [Qubit; N]) {
+    adj qft(r)
+}
+
+pub rev fn phase_all_ones<const N: Int>(r: mut [Qubit; N]) {
+    if N == 1 {
+        r[0].z()
+    } else if N >= 2 {
+        with {
+            let scratch = [|0>; N]
+            ctrl r[1] {
+                scratch[1].x()
+            }
+            for i in 2..N {
+                ctrl scratch[i - 1], r[i] {
+                    scratch[i].x()
+                }
+            }
+        } do {
+            ctrl scratch[N - 1] {
+                r[0].z()
+            }
+        }
+    }
+}
+
+pub rev fn phase_oracle<const N: Int>(r: mut [Qubit; N], target: [Bit; N]) {
+    for i in 0..N {
+        if target[i] == 0 {
+            r[i].x()
+        }
+    }
+    phase_all_ones(mut r)
+    for i in 0..N {
+        if target[i] == 0 {
+            r[i].x()
+        }
+    }
+}
+
+pub rev fn grover_diffuse<const N: Int>(r: mut [Qubit; N]) {
+    for i in 0..N {
+        r[i].h()
+        r[i].x()
+    }
+    phase_all_ones(mut r)
+    for i in 0..N {
+        r[i].x()
+        r[i].h()
+    }
+}
+
+pub fn grover_search<const N: Int, O: Oracle<N>>(oracle: ref O, iterations: Int) -> [Bit; N] {
+    let mut r = uniform::<N>()
+    for _ in 0..iterations {
+        oracle.apply(mut r)
+        grover_diffuse(mut r)
+    }
+    (mv r).measure()
+}
+
+pub struct QInt<const N: Int> {
+    pub qubits: [Qubit; N],
+
+    pub fn zero() -> QInt<N> {
+        QInt { qubits: [|0>; N] }
+    }
+
+    pub fn from_int(value: Int) -> QInt<N> {
+        let mut qs = [|0>; N]
+        for i in 0..N {
+            if ((value >> (N - 1 - i)) & 1) == 1 {
+                qs[i].x()
+            }
+        }
+        QInt { qubits: mv qs }
+    }
+
+    pub rev fn add_const(mut self, k: Int) {
+        qft(mut self.qubits)
+        for i in 0..N {
+            self.qubits[i].p(Float::TAU * Float(k) / Float(1 << (N - i)))
+        }
+        adj qft(mut self.qubits)
+    }
+
+    pub fn measure(mv self) -> Int {
+        let bits = (mv self.qubits).measure()
+        let mut acc = 0
+        for i in 0..N {
+            acc = acc * 2 + (if bits[i] == 1 { 1 } else { 0 })
+        }
+        acc
+    }
+}
+";
+
+/// The standard library's `std::iter` module (`spec/std.md` §6): the `Iterator` trait.
+const STD_ITER: &str = "
+pub trait Iterator {
+    type Item
+    fn next(mut self) -> Option<Self::Item>
+}
+";
+
+/// The standard library's `std::collections` module (`spec/std.md` §6): affine `Map<K, V>`
+/// and `Set<T>` backed by `Vec`.
+const STD_COLLECTIONS: &str = "
+use std::cmp::Eq
+
+pub struct Map<K: Copy + Eq, V: Copy> {
+    keys: Vec<K>,
+    vals: Vec<V>,
+
+    pub fn new() -> Map<K, V> {
+        Map {
+            keys: Vec::<K>::new(),
+            vals: Vec::<V>::new(),
+        }
+    }
+
+    pub fn len(ref self) -> Int {
+        self.keys.len()
+    }
+
+    pub fn is_empty(ref self) -> Bool {
+        self.keys.is_empty()
+    }
+
+    pub fn contains_key(ref self, key: K) -> Bool {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn get(ref self, key: K) -> Option<V> {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                return Some(self.vals[i])
+            }
+        }
+        None
+    }
+
+    pub fn insert(mut self, key: K, value: V) -> Option<V> {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                let prev = self.vals[i]
+                self.vals[i] = value
+                return Some(prev)
+            }
+        }
+        self.keys.push(key)
+        self.vals.push(value)
+        None
+    }
+
+    pub fn remove(mut self, key: K) -> Option<V> {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                let prev = self.vals[i]
+                let last = n - 1
+                if i < last {
+                    self.keys[i] = self.keys[last]
+                    self.vals[i] = self.vals[last]
+                }
+                let _ = self.keys.pop()
+                let _ = self.vals.pop()
+                return Some(prev)
+            }
+        }
+        None
+    }
+
+    pub fn clear(mut self) {
+        self.keys.clear()
+        self.vals.clear()
+    }
+
+    pub fn keys(ref self) -> Vec<K> {
+        self.keys.clone()
+    }
+
+    pub fn values(ref self) -> Vec<V> {
+        self.vals.clone()
+    }
+
+    pub fn clone(ref self) -> Map<K, V> {
+        Map {
+            keys: self.keys.clone(),
+            vals: self.vals.clone(),
+        }
+    }
+}
+
+pub struct Set<T: Copy + Eq> {
+    items: Vec<T>,
+
+    pub fn new() -> Set<T> {
+        Set {
+            items: Vec::<T>::new(),
+        }
+    }
+
+    pub fn len(ref self) -> Int {
+        self.items.len()
+    }
+
+    pub fn is_empty(ref self) -> Bool {
+        self.items.is_empty()
+    }
+
+    pub fn contains(ref self, value: T) -> Bool {
+        let n = self.items.len()
+        for i in 0..n {
+            if self.items[i] == value {
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn insert(mut self, value: T) -> Bool {
+        if self.contains(value) {
+            return false
+        }
+        self.items.push(value)
+        true
+    }
+
+    pub fn remove(mut self, value: T) -> Bool {
+        let n = self.items.len()
+        for i in 0..n {
+            if self.items[i] == value {
+                let last = n - 1
+                if i < last {
+                    self.items[i] = self.items[last]
+                }
+                let _ = self.items.pop()
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn clear(mut self) {
+        self.items.clear()
+    }
+
+    pub fn to_vec(ref self) -> Vec<T> {
+        self.items.clone()
+    }
+
+    pub fn clone(ref self) -> Set<T> {
+        Set {
+            items: self.items.clone(),
+        }
+    }
+}
+";
+
+/// The standard library's `std::convert` module (`spec/types.md` §4, §6), parsed when a
+/// program names `convert` or `From`: lossless conversions via `From<T>`.
+const STD_CONVERT: &str = "
+pub trait From<T> {
+    fn from(value: T) -> Self
 }
 ";
 
@@ -637,9 +980,28 @@ impl Ast {
         let generic = self.all_fns().iter().any(|f| !f.generics.is_empty());
         let measure = named("Measure") || (generic && named("measure"));
         let ops = named("ops");
-        let cmp = named("cmp");
+        let collections = named("collections") || named("Map") || named("Set");
+        let cmp = named("cmp") || collections;
+        let convert = named("convert") || named("From");
+        let iter_mod = named("iter") || named("Iterator");
+        let fn_traits = named("Fn")
+            || named("FnMut")
+            || named("FnOnce")
+            || self
+                .exprs
+                .iter()
+                .any(|e| matches!(e.kind, ExprKind::Closure { .. }));
         let backend = named("backend");
-        if self.std.is_none() && (named("std") || measure) {
+        let quantum = named("quantum");
+        if self.std.is_none()
+            && (named("std")
+                || measure
+                || convert
+                || fn_traits
+                || iter_mod
+                || collections
+                || quantum)
+        {
             let std = self.add_package("std");
             let root = self.package(std).root;
             for name in STD_MODULES {
@@ -653,13 +1015,36 @@ impl Ast {
                 let module = self.add_module(root, "cmp");
                 self.std_module(module, STD_CMP);
             }
+            if convert {
+                let module = self.add_module(root, "convert");
+                self.std_module(module, STD_CONVERT);
+            }
+            if iter_mod {
+                let module = self.add_module(root, "iter");
+                self.std_module(module, STD_ITER);
+            }
+            if collections {
+                let module = self.add_module(root, "collections");
+                self.std_module(module, STD_COLLECTIONS);
+            }
+            if quantum {
+                let module = self.add_module(root, "quantum");
+                self.std_module(module, STD_QUANTUM);
+            }
             if backend {
                 let module = self.add_module(root, "backend");
                 self.std_module(module, STD_BACKEND);
             }
+            if fn_traits {
+                self.std_module(root, STD_FN);
+            }
             if measure {
                 let item = self.measure_trait();
+                let existing = self.list(self.module(root).items).to_vec();
                 let mark = self.mark::<ItemId>();
+                for i in existing {
+                    self.push_to(i);
+                }
                 self.push_to(item);
                 let items = self.finish(mark);
                 self.set_items(root, items);
@@ -785,6 +1170,8 @@ impl Ast {
             }),
             params: List::EMPTY,
             ret: Some(ret),
+            adj_fn: None,
+            ctrl_fn: None,
             body: None,
             span: at,
         });
@@ -928,8 +1315,10 @@ pub enum ExprKind {
         /// The place it applies to.
         place: ExprId,
     },
-    /// `adj call`.
+    /// `adj call` or `adj { … }`.
     Adj(ExprId),
+    /// `expr?`: unwrap `Option<T>` / `Result<T, E>` or return early with `None` / `Err(e)`.
+    Try(ExprId),
     /// `<s| operand`: a measurement test.
     BraTest {
         /// The bra literal, including `<` and `|`.
@@ -989,6 +1378,8 @@ pub enum ExprKind {
         /// The body.
         body: BlockId,
     },
+    /// `loop { … }`.
+    Loop(BlockId),
     /// `sample shots { … }`: the distribution of the block's results over `shots` separate
     /// runs of it.
     Sample {
@@ -1004,21 +1395,32 @@ pub enum ExprKind {
         /// The arms, in order.
         arms: List<Arm>,
     },
-    /// `for var in start..end { … }`.
+    /// `for var in start..end { … }` or `for var in start..=end { … }`.
     For {
         /// The loop variable.
         var: Symbol,
         /// The first value.
         start: ExprId,
-        /// One past the last value.
+        /// The end value (exclusive unless `inclusive` is `true`).
         end: ExprId,
+        /// `true` for `..=`, `false` for `..`.
+        inclusive: bool,
         /// The body.
         body: BlockId,
     },
-    /// `ctrl a, b { … }`.
+    /// `for var in iter { … }`: iteration over an array, `Vec`, or `std::iter::Iterator`.
+    ForEach {
+        /// The loop variable.
+        var: Symbol,
+        /// The iterable expression.
+        iter: ExprId,
+        /// The body.
+        body: BlockId,
+    },
+    /// `ctrl a, !b { … }`.
     Ctrl {
-        /// The control places.
-        controls: List<ExprId>,
+        /// The control places, each positive (`a`) or negated (`!a`).
+        controls: List<CtrlControl>,
         /// The controlled body.
         body: BlockId,
     },
@@ -1031,6 +1433,39 @@ pub enum ExprKind {
     },
     /// `unsafe { … }`.
     Unsafe(BlockId),
+    /// `[mv] |params| [-> ret] body` or `[mv] || [-> ret] body`: a closure (`spec/types.md` §6).
+    Closure {
+        /// Whether prefixed with `mv` to move captured outer variables into the closure.
+        is_move: bool,
+        /// The closure's parameters.
+        params: List<ClosureParam>,
+        /// Optional explicit return type.
+        ret: Option<TypeId>,
+        /// The closure's body expression.
+        body: ExprId,
+    },
+}
+
+/// One parameter of a closure: `x` or `x: Type`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosureParam {
+    /// Parameter name.
+    pub name: Symbol,
+    /// Span of the name.
+    pub name_span: Span,
+    /// Optional explicit type annotation.
+    pub ty: Option<TypeId>,
+    /// Full parameter span.
+    pub span: Span,
+}
+
+/// One control place in a `ctrl` block: `a` (control on \|1⟩) or `!a` (control on \|0⟩).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtrlControl {
+    /// The control place expression.
+    pub expr: ExprId,
+    /// `true` for a negative control (`!a`, controlling on \|0⟩).
+    pub negated: bool,
 }
 
 /// Unary operators.
@@ -1250,8 +1685,8 @@ pub enum StmtKind {
     },
     /// `return [value]`.
     Return(Option<ExprId>),
-    /// `break`.
-    Break,
+    /// `break` or `break expr`.
+    Break(Option<ExprId>),
     /// `continue`.
     Continue,
     /// `assert cond [, msg]`.
@@ -1298,6 +1733,8 @@ pub enum PatKind {
         /// The variant's data, if the pattern takes it apart.
         data: PatData,
     },
+    /// `A | B`: matches if any alternative fits.
+    Or(List<PatId>),
     /// A literal the value must equal: `0`, `-1`, `true`, `"yes"`.
     Literal(PatLiteral),
 }
@@ -1346,6 +1783,8 @@ pub enum PatLiteral {
 pub struct Arm {
     /// What the value must fit.
     pub pat: PatId,
+    /// Optional `if cond` guard checked after `pat` matches.
+    pub guard: Option<ExprId>,
     /// The arm's value.
     pub body: ExprId,
     /// The whole arm.
@@ -1446,6 +1885,8 @@ pub enum TypeKind {
         /// The return type, if not `()`.
         ret: Option<TypeId>,
     },
+    /// `impl Bound + …`: anonymous bounded generic type parameter (`spec/types.md` §6).
+    ImplTrait(List<Bound>),
 }
 
 /// An array's length: a number, a size parameter, or a sum of them.
@@ -1554,6 +1995,17 @@ pub enum ItemKind {
         name_span: Span,
         /// The type it names.
         ty: TypeId,
+    },
+    /// `const NAME: Type = expr`: a module-level classical constant.
+    Const {
+        /// The constant's name.
+        name: Symbol,
+        /// Where the name is.
+        name_span: Span,
+        /// The declared type.
+        ty: TypeId,
+        /// The initialiser expression.
+        value: ExprId,
     },
     /// `trait Name { … }`.
     Trait {
@@ -1728,6 +2180,10 @@ pub struct FnDecl {
     pub params: List<Param>,
     /// The return type, if not `()`.
     pub ret: Option<TypeId>,
+    /// Optional custom adjoint function (`adj = inv_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
+    pub adj_fn: Option<(Symbol, Span)>,
+    /// Optional custom controlled function (`ctrl = ctrl_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
+    pub ctrl_fn: Option<(Symbol, Span)>,
     /// The body. Only trait, host `extern fn`, and `extern "C"` import declarations may omit it.
     pub body: Option<BlockId>,
     /// The whole declaration.

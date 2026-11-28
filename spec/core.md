@@ -73,16 +73,19 @@ Not reversible, so not allowed in a reversible context.
 | Method                                  | Effect                                          |
 | --------------------------------------- | ----------------------------------------------- |
 | `fn measure(mv self) -> Bit`            | Measure in the Z basis; consumes the qubit      |
+| `fn measure_reset(mut self) -> Bit`     | Measure in the Z basis and reset to \|0⟩; the qubit stays usable |
 | `fn reset(mut self) -> mut Self`        | Return to \|0⟩; the qubit stays usable          |
 | `unsafe fn release(mv self)`            | Release without a reset, trusting the qubit is in \|0⟩ (see [ownership.md](ownership.md) §11) |
 
 `discard`, which resets and releases, is in the standard library.
 
 `[Qubit; N]` also implements `Measure` ([types.md](types.md) §6) with
-`fn measure(mv self) -> [Bit; N]`, which measures every qubit and consumes the array. It is
-an intrinsic because moving elements out of an array with a loop index is not allowed (N012).
+`fn measure(mv self) -> [Bit; N]`, which measures every qubit and consumes the array, and
+`fn measure_reset(mut self) -> [Bit; N]`, which measures every qubit and resets each to \|0⟩
+without consuming the array. Both are intrinsics because moving elements out of an array with
+a loop index is not allowed (N012).
 
-Also as free functions: `measure(mv q)`, `reset(q)`.
+Also as free functions: `measure(mv q)`, `measure_reset(q)`, `reset(q)`.
 
 ## 3. Measurement tests
 
@@ -127,9 +130,3 @@ All of these are pure, so they may be called in reversible contexts.
 How programs run, how runs are repeated and sampled, and when a run is a circuit, is in
 [execution.md](execution.md). `sample` and the `Distribution` type are part of the core
 language, specified there (§3).
-
-## 7. Open questions
-
-- **Measuring without consuming.** `measure` consumes the qubit. Repeated mid-circuit
-  measurement (error-correction syndromes, for example) would prefer something like
-  `fn measure_reset(mut self) -> Bit` that leaves the qubit in \|0⟩.

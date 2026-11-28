@@ -51,6 +51,7 @@ pub fn compile_program(
     module: &mut ObjectModule,
     program: &Program,
     test_harness: bool,
+    debug_info: bool,
 ) -> Result<(), CodegenError> {
     let ptr_ty = module.target_config().pointer_type();
     let ptr_bytes = u32::from(module.target_config().pointer_bytes());
@@ -124,7 +125,7 @@ pub fn compile_program(
         }
         ctx.clear();
         ctx.func.signature = fn_signature(module, &mut layouts, func);
-        let facts = analyze_enum_variants(func);
+        let facts = analyze_enum_variants(program, func);
         {
             let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
             let mut lowerer = FnLowerer {
@@ -147,6 +148,7 @@ pub fn compile_program(
                 err_block: ClifBlock::from_u32(0),
                 facts: &facts,
                 cur_block: Block(0),
+                debug_info,
             };
             lowerer.lower_function()?;
             builder.finalize(target_config);
@@ -716,6 +718,7 @@ struct FnLowerer<'a, 'b, 'p> {
     err_block: ClifBlock,
     facts: &'a [HashMap<PlaceKey, u32>],
     cur_block: Block,
+    debug_info: bool,
 }
 
 impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
@@ -804,7 +807,13 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
             self.builder.switch_to_block(self.blocks[bi]);
             let stmts = self.func.blocks[bi].stmts.clone();
             let term = self.func.blocks[bi].term.clone();
-            for stmt in &stmts {
+            for (si, stmt) in stmts.iter().enumerate() {
+                if self.debug_info {
+                    self.builder
+                        .set_srcloc(cranelift_codegen::ir::SourceLoc::new(
+                            ((bi as u32) << 16) | ((si as u32) & 0xFFFF),
+                        ));
+                }
                 self.lower_stmt(stmt)?;
             }
             self.lower_term(&term)?;
@@ -1301,13 +1310,18 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 qubits,
                 params,
             } => self.lower_gate(*gate, *adjoint, qubits, params),
-            Stmt::Measure { dest, qubit } => {
+            Stmt::Measure { dest, qubit } | Stmt::MeasureReset { dest, qubit } => {
+                let sym = if matches!(stmt, Stmt::MeasureReset { .. }) {
+                    "noev_qis_mz_reset"
+                } else {
+                    "noev_qis_mz"
+                };
                 let q = self.load_qubit_place(qubit)?;
                 let (dst_addr, _) = self.place_addr(dest)?;
                 let res_slot = self.alloc_temp_slot(8, 8);
                 let mz_id = self.rt_imports.get(
                     self.module,
-                    "noev_qis_mz",
+                    sym,
                     &[self.ptr_ty, self.ptr_ty, self.ptr_ty],
                     Some(types::I8),
                 )?;
@@ -1351,16 +1365,36 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 self.check_ok(ok);
                 Ok(())
             }
-            Stmt::CtrlPush(places) => {
-                let (buf, n) = self.collect_qubit_handles(places)?;
+            Stmt::CtrlPush { controls, negated } => {
+                let (buf, n) = self.collect_qubit_handles(controls)?;
                 let n_val = self.builder.ins().iconst(self.ptr_ty, n as i64);
-                let id = self.rt_imports.get(
-                    self.module,
-                    "noev_rt_ctrl_push",
-                    &[self.ptr_ty, self.ptr_ty, self.ptr_ty],
-                    None,
-                )?;
-                self.call_clif(id, &[self.rt_val, buf, n_val]);
+                if negated.is_empty() {
+                    let id = self.rt_imports.get(
+                        self.module,
+                        "noev_rt_ctrl_push",
+                        &[self.ptr_ty, self.ptr_ty, self.ptr_ty],
+                        None,
+                    )?;
+                    self.call_clif(id, &[self.rt_val, buf, n_val]);
+                } else {
+                    let (neg_buf, neg_n) = self.collect_qubit_handles(negated)?;
+                    let neg_n_val = self.builder.ins().iconst(self.ptr_ty, neg_n as i64);
+                    let id = self.rt_imports.get(
+                        self.module,
+                        "noev_rt_ctrl_push_neg",
+                        &[
+                            self.ptr_ty,
+                            self.ptr_ty,
+                            self.ptr_ty,
+                            self.ptr_ty,
+                            self.ptr_ty,
+                        ],
+                        Some(types::I8),
+                    )?;
+                    let call = self.call_clif(id, &[self.rt_val, buf, n_val, neg_buf, neg_n_val]);
+                    let ok = self.builder.inst_results(call)[0];
+                    self.check_ok(ok);
+                }
                 Ok(())
             }
             Stmt::CtrlPop => {
@@ -1380,6 +1414,18 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
             }
             Stmt::WithEnd => {
                 let id = self.rt_imports.rt_bool(self.module, "noev_rt_with_end")?;
+                let call = self.call_clif(id, &[self.rt_val]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+                Ok(())
+            }
+            Stmt::AdjStart => {
+                let id = self.rt_imports.rt_void(self.module, "noev_rt_adj_start")?;
+                self.call_clif(id, &[self.rt_val]);
+                Ok(())
+            }
+            Stmt::AdjEnd => {
+                let id = self.rt_imports.rt_bool(self.module, "noev_rt_adj_end")?;
                 let call = self.call_clif(id, &[self.rt_val]);
                 let ok = self.builder.inst_results(call)[0];
                 self.check_ok(ok);
@@ -2147,7 +2193,9 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 Ok(())
             }
             Rvalue::Format(parts) => self.lower_format(dst_addr, parts),
-            Rvalue::Dist(method, ops, elem) => self.lower_dist(dst_addr, *method, ops, *elem),
+            Rvalue::Dist(method, ops, elem) => {
+                self.lower_dist(dst_addr, dst_ty, *method, ops, *elem)
+            }
             Rvalue::Variant(tag, ops) => {
                 let Some(dst) = dst_addr else { return Ok(()) };
                 let t = self.builder.ins().iconst(types::I32, i64::from(*tag));
@@ -3704,6 +3752,7 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
     fn lower_dist(
         &mut self,
         dst_addr: Option<ClifValue>,
+        dst_ty: Ty,
         method: DistMethod,
         ops: &[Operand],
         elem: Ty,
@@ -3784,6 +3833,47 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                     Some(types::I8),
                 )?;
                 let call = self.call_clif(id, &[self.rt_val, dist, out_ptr, dptr]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+            }
+            DistMethod::Len => {
+                let out_ptr = dst_addr.unwrap_or_else(|| self.alloc_temp_slot(8, 8));
+                let id = self.rt_imports.get(
+                    self.module,
+                    "noev_rt_dist_len",
+                    &[self.ptr_ty, types::I64, self.ptr_ty],
+                    Some(types::I8),
+                )?;
+                let call = self.call_clif(id, &[self.rt_val, dist, out_ptr]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+            }
+            DistMethod::Outcomes => {
+                let desc_id =
+                    self.rodata
+                        .type_desc(self.module, self.program, self.layouts, dst_ty)?;
+                let dptr = self.data_addr(desc_id);
+                let out_ptr = dst_addr.unwrap_or_else(|| self.alloc_temp_slot(8, 8));
+                let id = self.rt_imports.get(
+                    self.module,
+                    "noev_rt_dist_outcomes",
+                    &[self.ptr_ty, types::I64, self.ptr_ty, self.ptr_ty],
+                    Some(types::I8),
+                )?;
+                let call = self.call_clif(id, &[self.rt_val, dist, out_ptr, dptr]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+            }
+            DistMethod::Combine => {
+                let other = self.eval_scalar(&ops[1])?;
+                let out_ptr = dst_addr.unwrap_or_else(|| self.alloc_temp_slot(8, 8));
+                let id = self.rt_imports.get(
+                    self.module,
+                    "noev_rt_dist_combine",
+                    &[self.ptr_ty, types::I64, types::I64, self.ptr_ty],
+                    Some(types::I8),
+                )?;
+                let call = self.call_clif(id, &[self.rt_val, dist, other, out_ptr]);
                 let ok = self.builder.inst_results(call)[0];
                 self.check_ok(ok);
             }

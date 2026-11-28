@@ -39,6 +39,7 @@ module.exports = grammar({
   conflicts: ($) => [
     [$._primary, $.struct_expression],
     [$._contextual_name, $.ownership],
+    [$._contextual_name, $.closure_expression],
     // `<s| x`: a measurement test, unless a ket follows and makes it an expectation value.
     [$.measurement_test, $._observable],
     // `<bell()| x`: the same, with a preparation in the bra.
@@ -57,6 +58,7 @@ module.exports = grammar({
         $.struct_item,
         $.enum_item,
         $.type_item,
+        $.const_item,
         $.function_item,
         $.trait_item,
         $.impl_item,
@@ -118,12 +120,17 @@ module.exports = grammar({
         optional(seq('=', field('default', $._type_argument))),
       ),
 
-    bounds: ($) => seq($.bound, repeat(seq('+', $.bound))),
+    bounds: ($) => prec.right(seq($.bound, repeat(seq('+', $.bound)))),
 
     bound: ($) =>
       seq(
         field('trait', choice(alias($.identifier, $.type_identifier), $.scoped_path)),
-        optional(seq('<', sepBy(',', choice($._type_argument, $.associated_binding)), '>')),
+        optional(
+          choice(
+            seq('<', sepBy(',', choice($._type_argument, $.associated_binding)), '>'),
+            seq('(', sepBy(',', $._type), ')', optional(seq('->', $._type))),
+          ),
+        ),
       ),
 
     associated_binding: ($) =>
@@ -147,6 +154,17 @@ module.exports = grammar({
         field('name', alias($.identifier, $.type_identifier)),
         '=',
         field('type', $._type),
+      ),
+
+    const_item: ($) =>
+      seq(
+        optional($.visibility_modifier),
+        'const',
+        field('name', $.identifier),
+        ':',
+        field('type', $._type),
+        '=',
+        field('value', $._expression),
       ),
 
     struct_item: ($) =>
@@ -208,6 +226,20 @@ module.exports = grammar({
         field('parameters', $.parameters),
         optional(seq('->', field('return_type', $._type))),
         optional($.where_clause),
+        optional($.rev_clauses),
+      ),
+
+    rev_clauses: ($) =>
+      seq(
+        $.rev_clause,
+        repeat(seq(optional(','), $.rev_clause)),
+      ),
+
+    rev_clause: ($) =>
+      seq(
+        field('kind', choice('adj', 'ctrl')),
+        '=',
+        field('target', $.identifier),
       ),
 
     function_signature_item: ($) => $._function_signature,
@@ -268,11 +300,14 @@ module.exports = grammar({
         $.type_path,
         $.generic_type,
         $.reference_type,
+        $.impl_trait_type,
         $.extern_fn_type,
         $.unit_type,
         $.tuple_type,
         $.array_type,
       ),
+
+    impl_trait_type: ($) => prec.right(seq('impl', $.bounds)),
 
     borrow_list: ($) => seq('[', sepBy(',', $._borrow_place), ']'),
 
@@ -352,13 +387,17 @@ module.exports = grammar({
 
     return_statement: ($) => prec.right(seq('return', optional($._expression))),
 
-    break_statement: (_) => 'break',
+    break_statement: ($) => prec.right(seq('break', optional($._expression))),
 
     continue_statement: (_) => 'continue',
 
     assert_statement: ($) => seq('assert', $._expression, optional(seq(',', $._expression))),
 
-    _pattern: ($) =>
+    _pattern: ($) => choice($.or_pattern, $._single_pattern),
+
+    or_pattern: ($) => prec.left(seq($._pattern, '|', $._single_pattern)),
+
+    _single_pattern: ($) =>
       choice(
         $.identifier,
         $._contextual_name,
@@ -415,6 +454,7 @@ module.exports = grammar({
 
     _unary_like: ($) =>
       choice(
+        $.closure_expression,
         $.unary_expression,
         $.ownership_expression,
         $.adj_expression,
@@ -422,6 +462,21 @@ module.exports = grammar({
         $.preparation_test,
         $._postfix,
       ),
+
+    closure_expression: ($) =>
+      prec.right(
+        seq(
+          optional(alias('mv', $.ownership)),
+          choice('||', seq('|', sepBy(',', $.closure_parameter), '|')),
+          choice(
+            seq('->', field('return_type', $._type), field('body', $.block)),
+            field('body', $._expression),
+          ),
+        ),
+      ),
+
+    closure_parameter: ($) =>
+      seq(field('name', $.identifier), optional(seq(':', field('type', $._type)))),
 
     binary_expression: ($) => {
       const table = [
@@ -454,7 +509,7 @@ module.exports = grammar({
 
     ownership_expression: ($) => prec.dynamic(1, prec(PREC.unary, seq($.ownership, $._postfix))),
 
-    adj_expression: ($) => prec(PREC.unary, seq('adj', $._postfix)),
+    adj_expression: ($) => prec.dynamic(1, prec(PREC.unary, seq('adj', choice($.block, $._postfix)))),
 
     // The operand is unary, so `<1| mv q and ok` is `(<1| mv q) and ok`.
     measurement_test: ($) => seq($.bra, $._unary_like),
@@ -474,8 +529,11 @@ module.exports = grammar({
         $.index_expression,
         $.call_expression,
         $.method_call_expression,
+        $.try_expression,
         $._primary,
       ),
+
+    try_expression: ($) => prec(PREC.postfix, seq(field('value', $._postfix), '?')),
 
     field_expression: ($) =>
       prec(
@@ -530,6 +588,7 @@ module.exports = grammar({
         $.amplitude,
         $.if_expression,
         $.while_expression,
+        $.loop_expression,
         $.for_expression,
         $.sample_expression,
         $.match_expression,
@@ -679,14 +738,15 @@ module.exports = grammar({
 
     while_expression: ($) => seq('while', field('condition', $._expression), field('body', $.block)),
 
+    loop_expression: ($) => seq('loop', field('body', $.block)),
+
     for_expression: ($) =>
       seq(
         'for',
         field('variable', $.identifier),
         'in',
         field('start', $._expression),
-        '..',
-        field('end', $._expression),
+        optional(seq(choice('..', '..='), field('end', $._expression))),
         field('body', $.block),
       ),
 
@@ -702,11 +762,23 @@ module.exports = grammar({
       ),
 
     match_arm: ($) =>
-      prec.right(seq(field('pattern', $._pattern), '=>', field('value', $._expression))),
+      prec.right(
+        seq(
+          field('pattern', $._pattern),
+          optional(seq('if', field('guard', $._expression))),
+          '=>',
+          field('value', $._expression),
+        ),
+      ),
 
     // Contextual keywords are preferred to the same word as a name when both parse.
     ctrl_expression: ($) =>
-      prec.dynamic(1, seq('ctrl', $._place, repeat(seq(',', $._place)), field('body', $.block))),
+      prec.dynamic(
+        1,
+        seq('ctrl', $.ctrl_control, repeat(seq(',', $.ctrl_control)), field('body', $.block)),
+      ),
+
+    ctrl_control: ($) => seq(optional('!'), $._place),
 
     // A variable, field or element: what `ctrl` takes.
     _place: ($) => choice($.identifier, $.self, $.place_field, $.place_index),

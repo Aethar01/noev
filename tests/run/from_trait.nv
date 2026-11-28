@@ -1,0 +1,73 @@
+use std::convert::From
+
+struct Radians {
+    value: Float,
+}
+
+impl From<Float> for Radians {
+    fn from(value: Float) -> Radians {
+        Radians { value }
+    }
+}
+
+impl From<Int> for Radians {
+    fn from(n: Int) -> Radians {
+        Radians { value: Float(n) }
+    }
+}
+
+impl From<Radians> for Float {
+    fn from(r: Radians) -> Float {
+        r.value
+    }
+}
+
+struct Boxed<T> {
+    inner: T,
+}
+
+impl<T> From<T> for Boxed<T> {
+    fn from(inner: T) -> Boxed<T> {
+        Boxed { inner: mv inner }
+    }
+}
+
+struct QWrap {
+    q: Qubit,
+}
+
+impl From<Qubit> for QWrap {
+    fn from(q: Qubit) -> QWrap {
+        QWrap { q: mv q }
+    }
+}
+
+fn convert<T: From<Int>>(n: Int) -> T {
+    T(n)
+}
+
+fn convert_via_from<T: From<Int>>(n: Int) -> T {
+    T::from(n)
+}
+
+fn main() {
+    let a = Radians(1.5)
+    let b = Radians::from(3)
+    let c = Radians(4)
+    print(a.value, b.value, c.value)
+    print(Float(a), Float::from(b))
+    print(Float::from(7), Int::from(true))
+
+    let g1: Radians = convert::<Radians>(9)
+    let g2: Float = convert::<Float>(5)
+    let g3: Float = convert_via_from::<Float>(6)
+    print(g1.value, g2, g3)
+
+    let b1 = Boxed::<Int>(42)
+    let b2: Boxed<Int> = Boxed::from(99)
+    print(b1.inner, b2.inner)
+
+    let q = |1>
+    let w = QWrap(mv q)
+    print(mv w.q.measure())
+}

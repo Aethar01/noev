@@ -478,3 +478,14 @@ Only classical values cross an interop boundary; the host never holds a qubit. C
 and LLVM are optional dependencies behind features, as ketrs is, so the default build stays
 fast and Noev builds without them.
 
+### 0.6: language completeness, standard quantum library, and developer tooling
+
+| #  | Step                           | Description                                                          | Status  |
+| -- | ------------------------------ | -------------------------------------------------------------------- | ------- |
+| 1  | Quantum syntax & operations    | Negative controls (`ctrl !a`), block-level `adj { … }`, non-consuming `measure_reset`, `unsafe rev fn` with custom `adj`/`ctrl`, per-monomorphisation circuit analysis | ☑ Done |
+| 2  | Classical ergonomics           | Inclusive ranges (`a..=b`), `loop` / `break expr`, module-level `const`, `?` error propagation, match guards & or-patterns, `From<T>` conversions, closures & `impl Trait` (`Fn`/`FnMut`/`FnOnce`), extended const-size math & `split`/`concat` | ☑ Done |
+| 3  | Collections & `std::quantum`   | `std::iter::Iterator`, `for x in iterable`, `std::collections::{Map, Set}`, `String::chars`, `Distribution::{len, outcomes, combine}`, `std::quantum` (`Oracle`, `Ansatz`, `Hamiltonian`, `qft`, `iqft`, `grover_diffuse`, `phase_oracle`, `grover_search`, `vqe_energy`, `QInt<N>`) | ☑ Done |
+| 4  | CLI, formatter, docs & REPL    | `--message-format=json`, `noev new`/`init`, `noev expand`, `noev fmt`, `noev doc`, `noev repl` | ☑ Done |
+| 5  | IDE & editor ecosystem         | Full `noev lsp` (completions, signature help, references, rename, code actions, inlay hints, workspace symbols, semantic tokens, formatting) and VS Code extension (`editors/vscode/`) | ☑ Done |
+| 6  | Packages & hardware readiness  | Git dependencies, Cargo semver checks, `noev.lock`, parallel module loading, target real-time / `max_loop_iterations` checks, `-g` DWARF debug info | ☑ Done |
+

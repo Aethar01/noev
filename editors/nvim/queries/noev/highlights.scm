@@ -63,7 +63,7 @@
 
 (call_expression
   function: (identifier) @function.builtin
-  (#any-of? @function.builtin "X" "Y" "Z" "I" "P" "PX" "print" "eprint" "measure" "measure_in" "swap" "qasm"))
+  (#any-of? @function.builtin "X" "Y" "Z" "I" "P" "PX" "print" "eprint" "measure" "measure_reset" "measure_in" "swap" "qasm"))
 
 (method_identifier) @function.method.call
 
@@ -137,13 +137,14 @@
 
 [
   "while"
+  "loop"
   "for"
   "in"
 ] @keyword.repeat
 
 [
   "return"
-  (break_statement)
+  "break"
   (continue_statement)
 ] @keyword.return
 
@@ -198,6 +199,7 @@
   ">>"
   "=="
   "!="
+  "!"
   "<"
   "<="
   ">"
@@ -216,6 +218,8 @@
   "->"
   "=>"
   ".."
+  "..="
+  "?"
 ] @operator
 
 [

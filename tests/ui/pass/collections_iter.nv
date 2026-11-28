@@ -1,0 +1,37 @@
+use std::iter::Iterator
+use std::collections::{Map, Set}
+
+struct RangeIter {
+    cur: Int,
+    end: Int,
+}
+
+impl Iterator for RangeIter {
+    type Item = Int
+    fn next(mut self) -> Option<Int> {
+        if self.cur < self.end {
+            let v = self.cur
+            self.cur += 1
+            Some(v)
+        } else {
+            None
+        }
+    }
+}
+
+fn main() {
+    let mut m: Map<String, Int> = Map::new()
+    let _ = m.insert("x", 42)
+    let mut s: Set<Int> = Set::new()
+    let _ = s.insert(7)
+    let mut total = 0
+    let it = RangeIter { cur: 0, end: 3 }
+    for i in it {
+        total += i
+    }
+    for ch in "abc".chars() {
+        let _ = ch
+    }
+    let d = sample 5 { |0>.measure() }
+    let _ = (total, d.len(), d.outcomes(), d.combine(d))
+}

@@ -1,0 +1,13 @@
+// N005: nested `ctrl` blocks cannot control on the same qubit (positive or negated).
+
+fn nested_same_control() {
+    let a = |0>
+    let b = |0>
+    ctrl a {
+        ctrl !a { b.x() }           //~ N005
+    }
+    mv a.discard()
+    mv b.discard()
+}
+
+fn main() {}

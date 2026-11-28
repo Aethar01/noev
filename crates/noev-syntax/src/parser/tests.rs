@@ -15,6 +15,7 @@ fn pat(ast: &Ast, id: PatId) -> String {
         PatKind::Wildcard => "_".into(),
         PatKind::Tuple(l) => format!("(tuple {})", list(l)),
         PatKind::Array(l) => format!("(array {})", list(l)),
+        PatKind::Or(l) => format!("(or {})", list(l)),
         PatKind::Literal(PatLiteral::Int(v)) => v.to_string(),
         PatKind::Literal(PatLiteral::Bool(v)) => v.to_string(),
         PatKind::Literal(PatLiteral::Str(v)) => format!("{:?}", ast.name(v)),
@@ -115,6 +116,21 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
         ExprKind::Binary { op, lhs, rhs } => format!("({} {} {})", op.as_str(), e(lhs), e(rhs)),
         ExprKind::Own { kind, place } => format!("({} {})", kind.as_str(), e(place)),
         ExprKind::Adj(call) => format!("(adj {})", e(call)),
+        ExprKind::Try(inner) => format!("(? {})", e(inner)),
+        ExprKind::Closure {
+            is_move,
+            params,
+            body,
+            ..
+        } => {
+            let ps: Vec<_> = ast
+                .list(params)
+                .iter()
+                .map(|p| ast.name(p.name).to_string())
+                .collect();
+            let mv = if is_move { "mv " } else { "" };
+            format!("({mv}|{}| {})", ps.join(", "), e(body))
+        }
         ExprKind::Overlap {
             bra,
             ket,
@@ -146,6 +162,7 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
             None => format!("(if {})", e(cond)),
         },
         ExprKind::While { cond, .. } => format!("(while {})", e(cond)),
+        ExprKind::Loop(_) => "(loop)".into(),
         ExprKind::Sample { shots, .. } => format!("(sample {})", e(shots)),
         ExprKind::Match { scrutinee, arms } => {
             let arms: Vec<String> = ast
@@ -156,11 +173,35 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
             format!("(match {} {})", e(scrutinee), arms.join(" "))
         }
         ExprKind::For {
-            var, start, end, ..
+            var,
+            start,
+            end,
+            inclusive,
+            ..
         } => {
-            format!("(for {} {} {})", ast.name(var), e(start), e(end))
+            if inclusive {
+                format!("(for= {} {} {})", ast.name(var), e(start), e(end))
+            } else {
+                format!("(for {} {} {})", ast.name(var), e(start), e(end))
+            }
         }
-        ExprKind::Ctrl { controls, .. } => format!("(ctrl {})", list(controls)),
+        ExprKind::ForEach { var, iter, .. } => {
+            format!("(foreach {} {})", ast.name(var), e(iter))
+        }
+        ExprKind::Ctrl { controls, .. } => {
+            let cs: Vec<String> = ast
+                .list(controls)
+                .iter()
+                .map(|c| {
+                    if c.negated {
+                        format!("!{}", e(c.expr))
+                    } else {
+                        e(c.expr)
+                    }
+                })
+                .collect();
+            format!("(ctrl {})", cs.join(" "))
+        }
         ExprKind::With { .. } => "(with)".into(),
         ExprKind::Unsafe(_) => "(unsafe)".into(),
     }
@@ -850,4 +891,49 @@ fn borrow_annotations() {
         .map(|&s| ast.name(s))
         .collect();
     assert_eq!(fields, ["state"]);
+}
+
+#[test]
+fn negative_ctrl_controls() {
+    assert_eq!(expr("ctrl !a { b.x() }"), "(ctrl !a)");
+    assert_eq!(
+        expr("ctrl !a, b, !r[0] { c.x() }"),
+        "(ctrl !a b !(index r 0))"
+    );
+}
+
+#[test]
+fn adj_block() {
+    assert_eq!(expr("adj { q.h(); q.s() }"), "(adj (block))");
+}
+
+#[test]
+fn inclusive_range_for() {
+    assert_eq!(expr("for i in 0..=3 { i }"), "(for= i 0 3)");
+}
+
+#[test]
+fn loop_expression() {
+    assert_eq!(expr("loop { break 42 }"), "(loop)");
+}
+
+#[test]
+fn const_item() {
+    let parsed = parse("pub const N: Int = 4\nconst PI2: Float = 6.28\n");
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.ast.all_items().len(), 2);
+}
+
+#[test]
+fn try_operator() {
+    assert_eq!(expr("a.parse_int()?"), "(? (method a parse_int ))");
+    assert_eq!(expr("mv opt?"), "(? (mv opt))");
+}
+
+#[test]
+fn match_guards_and_or_patterns() {
+    assert_eq!(
+        expr("match x { 0 | 1 => 1, n if n > 2 => n, _ => 0 }"),
+        "(match x ((or 0 1) 1) (n n) (_ 0))"
+    );
 }

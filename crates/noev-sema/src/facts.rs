@@ -112,30 +112,68 @@ pub fn constant_form(value: i64) -> Linear {
     Linear::constant(value)
 }
 
-/// The form of a size: a size parameter, or a sum of them (`N + 1`). `None` if it does not
-/// fit.
+/// The form of a size: a size parameter, or a sum of them (`N + 1`, `N - M`). `None` if it
+/// does not fit.
 pub fn size_form(types: &Types, size: Ty) -> Option<Linear> {
     let (constant, terms) = types.size_parts(size)?;
     let mut form = Linear::constant(constant);
     for (p, k) in terms {
-        form = form.add(&Linear::var(Var::Size(p)).scale(i64::try_from(k).ok()?)?)?;
+        form = form.add(&Linear::var(Var::Size(p)).scale(k)?)?;
     }
     Some(form)
 }
 
 /// The form of `size` with the size parameters `from` replaced by the sizes `to`: what a
-/// callee's `N - 1` is at a call. `None` if it does not fit.
+/// callee's `N - 1` or `N - M` is at a call. `None` if it does not fit.
 pub fn size_form_in(types: &Types, size: Ty, from: &[Ty], to: &[Ty]) -> Option<Linear> {
-    let (constant, terms) = types.size_parts(size)?;
-    let mut form = Linear::constant(constant);
-    for (p, k) in terms {
-        let part = match from.iter().position(|&q| q == p) {
-            Some(i) => size_form(types, *to.get(i)?)?,
-            None => Linear::var(Var::Size(p)),
-        };
-        form = form.add(&part.scale(i64::try_from(k).ok()?)?)?;
+    use crate::ty::TyKind;
+    match types.kind(size) {
+        &TyKind::Size(n) => Some(Linear::constant(i64::try_from(n).ok()?)),
+        TyKind::Param(_) => match from.iter().position(|&q| q == size) {
+            Some(i) => size_form(types, *to.get(i)?),
+            None => Some(Linear::var(Var::Size(size))),
+        },
+        TyKind::SizeSum { constant, terms } => {
+            let mut form = Linear::constant(*constant);
+            for &(p, k) in terms.iter() {
+                let part = size_form_in(types, p, from, to)?;
+                form = form.add(&part.scale(k)?)?;
+            }
+            Some(form)
+        }
+        &TyKind::SizeOp { mul, lhs, rhs } => {
+            let l = size_form_in(types, lhs, from, to)?;
+            let r = size_form_in(types, rhs, from, to)?;
+            if let (Some(lc), Some(rc)) = (l.as_constant(), r.as_constant()) {
+                return if mul {
+                    lc.checked_mul(rc).map(Linear::constant)
+                } else if rc > 0 {
+                    Some(Linear::constant(lc / rc))
+                } else {
+                    None
+                };
+            }
+            if mul {
+                if let Some(lc) = l.as_constant() {
+                    return r.scale(lc);
+                }
+                if let Some(rc) = r.as_constant() {
+                    return l.scale(rc);
+                }
+            } else if let Some(rc) = r.as_constant()
+                && rc > 0
+                && l.constant % rc == 0
+                && l.terms.iter().all(|&(_, k)| k % rc == 0)
+            {
+                return Some(Linear {
+                    terms: l.terms.iter().map(|&(v, k)| (v, k / rc)).collect(),
+                    constant: l.constant / rc,
+                });
+            }
+            Some(Linear::var(Var::Size(size)))
+        }
+        _ => None,
     }
-    Some(form)
 }
 
 /// Whether the facts prove `form ≥ 0`.
@@ -155,11 +193,16 @@ pub fn assume_at_least_zero(form: &Linear) -> Option<Fact> {
 pub fn linear(ast: &Ast, typed: &Typed, id: ExprId) -> Option<Linear> {
     match ast.expr(id).kind {
         ExprKind::Int(value) => Some(Linear::constant(i64::try_from(value).ok()?)),
-        ExprKind::Name(_) => match typed.res[id.index()] {
+        ExprKind::Name(_) | ExprKind::Path(_) => match typed.res[id.index()] {
             Res::Local(local) if typed.local(local).ty == Ty::INT => {
                 Some(Linear::var(Var::Local(local)))
             }
             Res::Size(size) => Some(Linear::var(Var::Size(size))),
+            Res::Const(item) => typed
+                .consts
+                .get(&item)
+                .and_then(|c| c.int_val)
+                .map(Linear::constant),
             _ => None,
         },
         ExprKind::Unary {
@@ -174,13 +217,53 @@ pub fn linear(ast: &Ast, typed: &Typed, id: ExprId) -> Option<Linear> {
                 BinaryOp::Mul => match (a.as_constant(), b.as_constant()) {
                     (Some(k), _) => b.scale(k),
                     (_, Some(k)) => a.scale(k),
-                    _ => None,
+                    _ => {
+                        let sa = linear_as_size(&typed.types, &a)?;
+                        let sb = linear_as_size(&typed.types, &b)?;
+                        let (l, r) = if sa <= sb { (sa, sb) } else { (sb, sa) };
+                        let ty = typed.types.find(&crate::ty::TyKind::SizeOp {
+                            mul: true,
+                            lhs: l,
+                            rhs: r,
+                        })?;
+                        Some(Linear::var(Var::Size(ty)))
+                    }
                 },
+                BinaryOp::Div => {
+                    if let (Some(c), Some(d)) = (a.as_constant(), b.as_constant())
+                        && d > 0
+                    {
+                        return Some(Linear::constant(c / d));
+                    }
+                    let sa = linear_as_size(&typed.types, &a)?;
+                    let sb = linear_as_size(&typed.types, &b)?;
+                    let ty = typed.types.find(&crate::ty::TyKind::SizeOp {
+                        mul: false,
+                        lhs: sa,
+                        rhs: sb,
+                    })?;
+                    Some(Linear::var(Var::Size(ty)))
+                }
                 _ => None,
             }
         }
         _ => None,
     }
+}
+
+/// Maps a linear form consisting of a single size variable or non-negative constant back to
+/// its interned size [`Ty`], if one exists in `types`.
+fn linear_as_size(types: &Types, form: &Linear) -> Option<Ty> {
+    if let Some(c) = form.as_constant() {
+        let n = u64::try_from(c).ok()?;
+        return types.find(&crate::ty::TyKind::Size(n));
+    }
+    if form.constant == 0
+        && let [(Var::Size(s), 1)] = form.terms[..]
+    {
+        return Some(s);
+    }
+    None
 }
 
 /// Something known to hold at a point in the program.
@@ -260,13 +343,24 @@ pub fn facts_from(ast: &Ast, typed: &Typed, cond: ExprId, positive: bool, out: &
     }
 }
 
-/// The facts a `for v in start..end` loop establishes inside its body.
-pub fn loop_facts(var: LocalId, start: Option<Linear>, end: Option<Linear>, out: &mut Vec<Fact>) {
+/// The facts a `for v in start..end` (or `..=` when `inclusive`) loop establishes inside its body.
+pub fn loop_facts(
+    var: LocalId,
+    start: Option<Linear>,
+    end: Option<Linear>,
+    inclusive: bool,
+    out: &mut Vec<Fact>,
+) {
     let v = Linear::var(Var::Local(var));
     if let Some(f) = start.and_then(|s| s.sub(&v)) {
         out.push(Fact::NonPositive(f));
     }
-    if let Some(f) = end.and_then(|e| v.sub(&e)?.add(&Linear::constant(1))) {
+    let upper = if inclusive {
+        end.and_then(|e| v.sub(&e))
+    } else {
+        end.and_then(|e| v.sub(&e)?.add(&Linear::constant(1)))
+    };
+    if let Some(f) = upper {
         out.push(Fact::NonPositive(f));
     }
 }
@@ -428,6 +522,19 @@ pub fn below(facts: &[Fact], x: &Linear, y: &Linear) -> bool {
     if let Some(c) = d.as_constant() {
         return c <= -1;
     }
+    // Direct multi-variable match: if a fact proves `terms + fc ≤ 0` and `dc ≤ fc - 1`,
+    // then `terms + dc ≤ -1` (handles `j < N - K`, `j < N + M`, `0 <= 2 * N - K`, etc.).
+    if facts.iter().any(|fact| match fact {
+        Fact::NonPositive(f) => {
+            f.terms == d.terms
+                && f.constant
+                    .checked_sub(1)
+                    .is_some_and(|lim| d.constant <= lim)
+        }
+        Fact::NonZero(_) => false,
+    }) {
+        return true;
+    }
     let bounds = Bounds::new(facts, &[&d]);
     if bounds.contradictory {
         return true;
@@ -480,7 +587,13 @@ mod tests {
         let (i, j) = (var(0), var(1));
         let mut facts = Vec::new();
         // for j in i + 1..4
-        loop_facts(LocalId::from_index(1), i.add(&c(1)), Some(c(4)), &mut facts);
+        loop_facts(
+            LocalId::from_index(1),
+            i.add(&c(1)),
+            Some(c(4)),
+            false,
+            &mut facts,
+        );
         assert!(differ(&facts, &j, &i));
         assert!(!differ(&[], &j, &i));
     }
@@ -489,7 +602,13 @@ mod tests {
     fn reversal_is_not_provable() {
         let i = var(0);
         let mut facts = Vec::new();
-        loop_facts(LocalId::from_index(0), Some(c(0)), Some(c(4)), &mut facts);
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            Some(c(4)),
+            false,
+            &mut facts,
+        );
         let mirror = c(3).sub(&i).unwrap();
         assert!(!differ(&facts, &i, &mirror));
         facts.push(Fact::NonZero(i.sub(&mirror).unwrap()));
@@ -501,10 +620,32 @@ mod tests {
     fn intervals() {
         let i = var(0);
         let mut facts = Vec::new();
-        loop_facts(LocalId::from_index(0), Some(c(0)), Some(c(3)), &mut facts);
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            Some(c(3)),
+            false,
+            &mut facts,
+        );
         let form = i.scale(2).unwrap().add(&c(1)).unwrap();
         assert_eq!(interval(&facts, &form), (Some(1), Some(5)));
         assert_eq!(interval(&[], &i), (None, None));
+    }
+
+    #[test]
+    fn inclusive_loop_bounds() {
+        let i = var(0);
+        let mut facts = Vec::new();
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            Some(c(3)),
+            true,
+            &mut facts,
+        );
+        assert_eq!(interval(&facts, &i), (Some(0), Some(3)));
+        assert!(below(&facts, &i, &c(4)));
+        assert!(!below(&facts, &i, &c(3)));
     }
 
     #[test]
@@ -512,7 +653,13 @@ mod tests {
         let (i, n) = (var(0), Linear::var(Var::Size(Ty::INT)));
         let mut facts = Vec::new();
         // for i in 0..n - 1: i + 1 < n, and i < n.
-        loop_facts(LocalId::from_index(0), Some(c(0)), n.sub(&c(1)), &mut facts);
+        loop_facts(
+            LocalId::from_index(0),
+            Some(c(0)),
+            n.sub(&c(1)),
+            false,
+            &mut facts,
+        );
         assert!(below(&facts, &i.add(&c(1)).unwrap(), &n));
         assert!(below(&facts, &i, &n));
         assert!(!below(&facts, &i.add(&c(2)).unwrap(), &n));

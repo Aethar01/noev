@@ -339,6 +339,7 @@ fn extract_target(vt: &NoevBackendVTable, path: &Path) -> Result<TargetSpec, Bac
         qubits,
         gates: None,
         coupling: None,
+        max_loop_iterations: None,
         capabilities: TargetCapabilities::from_bits(vt.capabilities),
         plugin: None,
     })

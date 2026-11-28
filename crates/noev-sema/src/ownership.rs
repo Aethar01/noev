@@ -60,6 +60,29 @@ pub fn check_ownership(ast: &Ast, typed: &Typed) -> Vec<Diagnostic> {
             checker.function_inferring(FnId::from_index(index), body, &mut copy_needs);
         }
     }
+    for item in ast.all_items() {
+        if let noev_syntax::ast::ItemKind::Const { value, .. } = item.kind {
+            checker.scope.clear();
+            checker.moved.clear();
+            checker.lends.clear();
+            checker.facts.clear();
+            checker.loops.clear();
+            checker.reversible.clear();
+            checker.in_with.clear();
+            checker.with_touched.clear();
+            checker.unsafe_depth = 0;
+            checker.diverged = false;
+            checker.returns_ref = false;
+            checker.current_fn = None;
+            checker.liveness = None;
+            checker.current_live = LiveSet::default();
+            let carried = checker.expr(value, Use::Value);
+            checker.release(&carried);
+            if !checker.diverged {
+                checker.check_consumed(0, ast.expr(value).span);
+            }
+        }
+    }
     checker.check_copy_needs(copy_needs);
     // A library's public function that acts on qubits and is reversible only by inference
     // cannot be used as reversible by the packages that depend on it (`spec/modules.md` §5).
@@ -173,6 +196,8 @@ enum Holder {
     Control,
     /// A place allocated or used in `with`, `ref`-lent for the length of `do`.
     With,
+    /// The iterable of a `for x in iter` loop, held for the length of the loop body.
+    ForIter(ExprId),
 }
 
 #[derive(Clone, Debug)]
@@ -252,7 +277,9 @@ struct Owner<'a> {
     lends: Vec<Lend>,
     facts: Vec<Fact>,
     /// For each enclosing loop, the scope length when it started.
-    loops: Vec<usize>,
+    /// Enclosing loops, as `(scope_mark, break_lends)` so `break`/`continue` check consumption
+    /// and `break expr` propagates borrowed references out of `loop { … }`.
+    loops: Vec<(usize, Vec<Lend>)>,
     /// For each enclosing reversible context, the declaration order when it started.
     reversible: Vec<u32>,
     /// For each enclosing `with` block (while checking its `with` part), its declaration order.
@@ -494,7 +521,7 @@ fn bound_in(ast: &Ast, typed: &Typed, pats: &[PatId], local: LocalId) -> bool {
 fn pat_binds(ast: &Ast, typed: &Typed, pat: PatId, local: LocalId) -> bool {
     match ast.pat(pat).kind {
         PatKind::Name(_) => typed.pat_locals[pat.index()] == Some(local),
-        PatKind::Tuple(l) | PatKind::Array(l) => {
+        PatKind::Tuple(l) | PatKind::Array(l) | PatKind::Or(l) => {
             ast.list(l).iter().any(|&p| pat_binds(ast, typed, p, local))
         }
         PatKind::Variant { data, .. } => match data {
@@ -647,10 +674,10 @@ fn walk_block(
                     walk_expr(ast, m, in_with, with_pats, visit);
                 }
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => {
-                walk_expr(ast, e, in_with, with_pats, visit)
-            }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(Some(e))
+            | StmtKind::Break(Some(e))
+            | StmtKind::Expr { expr: e, .. } => walk_expr(ast, e, in_with, with_pats, visit),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
         }
     }
 }
@@ -684,7 +711,10 @@ fn walk_expr(
         }
         ExprKind::Field { base, .. } | ExprKind::TupleIndex { base, .. } => children.push(base),
         ExprKind::Index { base, index } => children.extend([base, index]),
-        ExprKind::Call { args, .. } => children.extend(ast.list(args)),
+        ExprKind::Call { callee, args } => {
+            children.push(callee);
+            children.extend(ast.list(args));
+        }
         ExprKind::MethodCall { receiver, args, .. } => {
             children.push(receiver);
             children.extend(ast.list(args));
@@ -692,7 +722,8 @@ fn walk_expr(
         ExprKind::Unary { operand, .. } => children.push(operand),
         ExprKind::Binary { lhs, rhs, .. } => children.extend([lhs, rhs]),
         ExprKind::Own { place, .. } => children.push(place),
-        ExprKind::Adj(call) => children.push(call),
+        ExprKind::Adj(call) | ExprKind::Try(call) => children.push(call),
+        ExprKind::Closure { body, .. } => children.push(body),
         ExprKind::BraTest { operand, parts, .. } => {
             children.extend(label_values(ast, parts));
             children.push(operand);
@@ -729,10 +760,18 @@ fn walk_expr(
         }
         ExprKind::Match { scrutinee, arms } => {
             children.push(scrutinee);
-            children.extend(ast.list(arms).iter().map(|a| a.body));
+            for a in ast.list(arms) {
+                if let Some(g) = a.guard {
+                    children.push(g);
+                }
+                children.push(a.body);
+            }
         }
         ExprKind::While { cond, body } => {
             children.push(cond);
+            blocks.push(body);
+        }
+        ExprKind::Loop(body) => {
             blocks.push(body);
         }
         ExprKind::For {
@@ -741,8 +780,12 @@ fn walk_expr(
             children.extend([start, end]);
             blocks.push(body);
         }
+        ExprKind::ForEach { iter, body, .. } => {
+            children.push(iter);
+            blocks.push(body);
+        }
         ExprKind::Ctrl { controls, body } => {
-            children.extend(ast.list(controls));
+            children.extend(ast.list(controls).iter().map(|c| c.expr));
             blocks.push(body);
         }
         _ => {}
@@ -889,8 +932,10 @@ impl SelfFieldCollector<'_> {
                         self.expr(m, false);
                     }
                 }
-                StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => self.expr(e, false),
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Return(Some(e))
+                | StmtKind::Break(Some(e))
+                | StmtKind::Expr { expr: e, .. } => self.expr(e, false),
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             }
         }
     }
@@ -999,7 +1044,10 @@ impl SelfFieldCollector<'_> {
                     }
                 }
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Adj(operand) => self.expr(operand, false),
+            ExprKind::Unary { operand, .. }
+            | ExprKind::Adj(operand)
+            | ExprKind::Try(operand)
+            | ExprKind::Closure { body: operand, .. } => self.expr(operand, false),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs, false);
                 self.expr(rhs, false);
@@ -1061,11 +1109,17 @@ impl SelfFieldCollector<'_> {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee, false);
                 for arm in ast.list(arms) {
+                    if let Some(g) = arm.guard {
+                        self.expr(g, false);
+                    }
                     self.expr(arm.body, false);
                 }
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond, false);
+                self.block(body);
+            }
+            ExprKind::Loop(body) => {
                 self.block(body);
             }
             ExprKind::For {
@@ -1075,9 +1129,13 @@ impl SelfFieldCollector<'_> {
                 self.expr(end, false);
                 self.block(body);
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                self.expr(iter, false);
+                self.block(body);
+            }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
-                    self.expr(c, false);
+                    self.expr(c.expr, false);
                 }
                 self.block(body);
             }
@@ -1261,7 +1319,7 @@ impl BorrowInfer<'_> {
                     merge_sources(self.env.entry(local).or_default(), sources);
                 }
             }
-            PatKind::Tuple(pats) | PatKind::Array(pats) => {
+            PatKind::Tuple(pats) | PatKind::Array(pats) | PatKind::Or(pats) => {
                 for &p in self.ast.list(pats) {
                     self.bind_pat(p, sources);
                 }
@@ -1316,10 +1374,10 @@ impl BorrowInfer<'_> {
                         self.expr(m);
                     }
                 }
-                StmtKind::Expr { expr: e, .. } => {
+                StmtKind::Expr { expr: e, .. } | StmtKind::Break(Some(e)) => {
                     self.expr(e);
                 }
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             }
         }
         tail
@@ -1380,7 +1438,11 @@ impl BorrowInfer<'_> {
                 }
                 out
             }
-            ExprKind::Call { args, .. } => self.call(id, None, ast.list(args)),
+            ExprKind::Call { callee, args } => {
+                let recv = matches!(self.typed.callees[id.index()], Some(Callee::CallFn { .. }))
+                    .then_some(callee);
+                self.call(id, recv, ast.list(args))
+            }
             ExprKind::MethodCall { receiver, args, .. } => {
                 self.call(id, Some(receiver), ast.list(args))
             }
@@ -1412,6 +1474,9 @@ impl BorrowInfer<'_> {
                 let mut out = Vec::new();
                 for arm in ast.list(arms) {
                     self.bind_pat(arm.pat, &scr);
+                    if let Some(g) = arm.guard {
+                        self.expr(g);
+                    }
                     let s = self.expr(arm.body);
                     if self.typed.types.has_ref(ty) {
                         merge_sources(&mut out, &s);
@@ -1429,6 +1494,10 @@ impl BorrowInfer<'_> {
                 self.block(body);
                 Vec::new()
             }
+            ExprKind::Loop(body) => {
+                self.block(body);
+                Vec::new()
+            }
             ExprKind::For {
                 start, end, body, ..
             } => {
@@ -1437,14 +1506,21 @@ impl BorrowInfer<'_> {
                 self.block(body);
                 Vec::new()
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                self.expr(iter);
+                self.block(body);
+                Vec::new()
+            }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
-                    self.expr(c);
+                    self.expr(c.expr);
                 }
                 self.block(body);
                 Vec::new()
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Adj(operand) => self.expr(operand),
+            ExprKind::Unary { operand, .. } | ExprKind::Adj(operand) | ExprKind::Try(operand) => {
+                self.expr(operand)
+            }
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
@@ -1472,7 +1548,11 @@ impl BorrowInfer<'_> {
                     merge_sources(&mut out, s);
                 }
             }
-            Callee::Builtin(_) | Callee::Convert(_) | Callee::TryConvert(_) | Callee::FnPtr => {
+            Callee::Builtin(_)
+            | Callee::Convert(_)
+            | Callee::TryConvert(_)
+            | Callee::FnPtr
+            | Callee::CallFn { .. } => {
                 if let Some((_, s)) = &recv_src {
                     merge_sources(&mut out, s);
                 } else {
@@ -1618,7 +1698,9 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                         }
                     }
                 }
-                PatKind::Tuple(ps) | PatKind::Array(ps) => stack.extend(ast.list(ps)),
+                PatKind::Tuple(ps) | PatKind::Array(ps) | PatKind::Or(ps) => {
+                    stack.extend(ast.list(ps))
+                }
                 PatKind::Variant { data, .. } => match data {
                     PatData::None => {}
                     PatData::Tuple(ps) => stack.extend(ast.list(ps)),
@@ -1652,8 +1734,10 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                             exprs.push(m);
                         }
                     }
-                    StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => exprs.push(e),
-                    StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                    StmtKind::Return(Some(e))
+                    | StmtKind::Break(Some(e))
+                    | StmtKind::Expr { expr: e, .. } => exprs.push(e),
+                    StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
                 }
             }
         }
@@ -1663,6 +1747,9 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                     exprs.push(scrutinee);
                     for arm in ast.list(arms) {
                         collect_pat(arm.pat, &mut bits, &mut by_name);
+                        if let Some(g) = arm.guard {
+                            exprs.push(g);
+                        }
                         exprs.push(arm.body);
                     }
                 }
@@ -1680,6 +1767,9 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                     exprs.push(cond);
                     blocks.push(body);
                 }
+                ExprKind::Loop(body) => {
+                    blocks.push(body);
+                }
                 ExprKind::For {
                     start, end, body, ..
                 } => {
@@ -1687,8 +1777,12 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                     exprs.push(end);
                     blocks.push(body);
                 }
+                ExprKind::ForEach { iter, body, .. } => {
+                    exprs.push(iter);
+                    blocks.push(body);
+                }
                 ExprKind::Ctrl { controls, body } => {
-                    exprs.extend(ast.list(controls));
+                    exprs.extend(ast.list(controls).iter().map(|c| c.expr));
                     blocks.push(body);
                 }
                 ExprKind::With { with, body } => {
@@ -1707,12 +1801,16 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                 | ExprKind::TupleIndex { base, .. }
                 | ExprKind::Unary { operand: base, .. }
                 | ExprKind::Own { place: base, .. }
-                | ExprKind::Adj(base) => exprs.push(base),
+                | ExprKind::Adj(base)
+                | ExprKind::Try(base) => exprs.push(base),
                 ExprKind::Index { base, index } => {
                     exprs.push(base);
                     exprs.push(index);
                 }
-                ExprKind::Call { args, .. } => exprs.extend(ast.list(args)),
+                ExprKind::Call { callee, args } => {
+                    exprs.push(callee);
+                    exprs.extend(ast.list(args));
+                }
                 ExprKind::MethodCall { receiver, args, .. } => {
                     exprs.push(receiver);
                     exprs.extend(ast.list(args));
@@ -1791,7 +1889,7 @@ impl LivenessPass<'_> {
                     live.remove(bit);
                 }
             }
-            PatKind::Tuple(ps) | PatKind::Array(ps) => {
+            PatKind::Tuple(ps) | PatKind::Array(ps) | PatKind::Or(ps) => {
                 for &p in self.ast.list(ps) {
                     self.kill_pat(p, live);
                 }
@@ -1839,11 +1937,14 @@ impl LivenessPass<'_> {
                         self.expr(e, live);
                     }
                 }
-                StmtKind::Break => {
+                StmtKind::Break(opt) => {
                     if let Some((_, exit)) = self.loops.last() {
                         *live = exit.clone();
                     } else {
                         live.clear();
+                    }
+                    if let Some(e) = opt {
+                        self.expr(e, live);
                     }
                 }
                 StmtKind::Continue => {
@@ -1909,7 +2010,17 @@ impl LivenessPass<'_> {
             | ExprKind::TupleIndex { base, .. }
             | ExprKind::Unary { operand: base, .. }
             | ExprKind::Own { place: base, .. }
-            | ExprKind::Adj(base) => self.expr(base, live),
+            | ExprKind::Adj(base)
+            | ExprKind::Try(base) => self.expr(base, live),
+            ExprKind::Closure { .. } => {
+                if let Some(info) = self.typed.closures.get(&id) {
+                    for cap in &info.captures {
+                        if let Some(&bit) = self.bits.get(&cap.outer) {
+                            live.insert(bit);
+                        }
+                    }
+                }
+            }
             ExprKind::Index { base, index } => {
                 self.expr(index, live);
                 self.expr(base, live);
@@ -1972,10 +2083,11 @@ impl LivenessPass<'_> {
                     }
                 }
             }
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call { callee, args } => {
                 for &a in ast.list(args).iter().rev() {
                     self.expr(a, live);
                 }
+                self.expr(callee, live);
             }
             ExprKind::MethodCall { receiver, args, .. } => {
                 let two_phase = is_place_expr(ast, receiver)
@@ -2028,6 +2140,9 @@ impl LivenessPass<'_> {
                 for arm in ast.list(arms) {
                     let mut arm_live = after.clone();
                     self.expr(arm.body, &mut arm_live);
+                    if let Some(g) = arm.guard {
+                        self.expr(g, &mut arm_live);
+                    }
                     self.kill_pat(arm.pat, &mut arm_live);
                     joined.union_with(&arm_live);
                 }
@@ -2046,6 +2161,24 @@ impl LivenessPass<'_> {
                     let mut new_head = exit.clone();
                     new_head.union_with(&body_in);
                     self.expr(cond, &mut new_head);
+                    if new_head == head {
+                        break;
+                    }
+                    head = new_head;
+                }
+                *live = head;
+            }
+            ExprKind::Loop(body) => {
+                let exit = live.clone();
+                let mut head = exit.clone();
+                let limit = self.bits.len() + 2;
+                for _ in 0..limit {
+                    self.loops.push((head.clone(), exit.clone()));
+                    let mut body_in = head.clone();
+                    self.block(body, &mut body_in);
+                    self.loops.pop();
+                    let mut new_head = exit.clone();
+                    new_head.union_with(&body_in);
                     if new_head == head {
                         break;
                     }
@@ -2075,10 +2208,29 @@ impl LivenessPass<'_> {
                 self.expr(end, live);
                 self.expr(start, live);
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                let exit = live.clone();
+                let mut head = exit.clone();
+                let limit = self.bits.len() + 2;
+                for _ in 0..limit {
+                    self.loops.push((head.clone(), exit.clone()));
+                    let mut body_in = head.clone();
+                    self.block(body, &mut body_in);
+                    self.loops.pop();
+                    let mut new_head = exit.clone();
+                    new_head.union_with(&body_in);
+                    if new_head == head {
+                        break;
+                    }
+                    head = new_head;
+                }
+                *live = head;
+                self.expr(iter, live);
+            }
             ExprKind::Ctrl { controls, body } => {
                 self.block(body, live);
                 for &c in ast.list(controls).iter().rev() {
-                    self.expr(c, live);
+                    self.expr(c.expr, live);
                 }
             }
             ExprKind::Sample { shots, .. } => self.expr(shots, live),
@@ -2322,7 +2474,9 @@ impl Owner<'_> {
                 self.facts.push(fact);
             }
         }
-        if info.sig.reversible == Reversible::Yes {
+        // `unsafe rev fn` vouches that its net operation is reversible (e.g. measurement-based
+        // uncomputation), so its own body is not checked for N013.
+        if info.sig.reversible == Reversible::Yes && !info.sig.is_unsafe {
             self.reversible.push(self.order);
         }
         let use_ = if info.sig.ret == Ty::UNIT {
@@ -2517,8 +2671,38 @@ impl Owner<'_> {
                 self.check_consumed(0, stmt.span);
                 self.diverged = true;
             }
-            StmtKind::Break | StmtKind::Continue => {
-                let mark = self.loops.last().copied().unwrap_or(0);
+            StmtKind::Break(value) => {
+                let mark = self.loops.last().map_or(0, |(m, _)| *m);
+                if let Some(val) = value {
+                    let carried = self.expr(val, Use::Value);
+                    let mut escaped = Vec::new();
+                    for &i in &carried {
+                        if self.lends[i].reborrow {
+                            continue;
+                        }
+                        let root = self.lends[i].place.root;
+                        if self.scope[mark..].contains(&root) {
+                            let name = self.name(root).to_string();
+                            let span = self.lends[i].span;
+                            self.error(
+                                "N008",
+                                span,
+                                format!("reference to `{name}` cannot leave this `loop` because `{name}` is dropped when the loop ends"),
+                            );
+                        } else {
+                            escaped.push(self.lends[i].clone());
+                        }
+                    }
+                    if let Some((_, break_lends)) = self.loops.last_mut() {
+                        break_lends.extend(escaped);
+                    }
+                    self.release(&carried);
+                }
+                self.check_consumed(mark, stmt.span);
+                self.diverged = true;
+            }
+            StmtKind::Continue => {
+                let mark = self.loops.last().map_or(0, |(m, _)| *m);
                 self.check_consumed(mark, stmt.span);
                 self.diverged = true;
             }
@@ -2585,6 +2769,19 @@ impl Owner<'_> {
                     path.push(Proj::Index(Some(facts_constant(i as i64))));
                     self.bind(p, elem, poisoned, zero, path, bound);
                     path.pop();
+                }
+            }
+            PatKind::Or(alts) => {
+                let alts = self.ast.list(alts);
+                if let Some((&first, rest)) = alts.split_first() {
+                    self.bind(first, ty, poisoned, zero, path, bound);
+                    // Also check remaining alternatives for discarded qubits (`_`) and retain
+                    // their bound projections so lent matches borrow every alternative's paths.
+                    for &alt in rest {
+                        let scope_mark = self.scope.len();
+                        self.bind(alt, ty, poisoned, zero, path, bound);
+                        self.scope.truncate(scope_mark);
+                    }
                 }
             }
             PatKind::Literal(_) => {}
@@ -2884,12 +3081,12 @@ impl Owner<'_> {
                 let keep = use_ != Use::Discard && self.typed.types.has_ref(self.typed.ty(id));
                 let carried = self.expr(value, Use::Value);
                 self.expr(count, Use::Read);
-                // `[|0>; N - 1]` needs `N - 1 ≥ 0`.
+                // `[|0>; N - 1]` or `[|0>; N - M]` needs its size ≥ 0.
                 if let TyKind::SizedArray(_, len) = *self.typed.types.kind(self.typed.ty(id))
+                    && self.typed.types.size_needs_nonneg(len)
                     && let Some(form) = facts::size_form(&self.typed.types, len)
                     && form.as_constant().is_none()
                     && !facts::at_least_zero(&self.facts, &form)
-                    && matches!(self.typed.types.kind(len), TyKind::SizeSum { constant, .. } if *constant < 0)
                 {
                     let shown = self.typed.types.display(len, self.ast);
                     self.error(
@@ -2931,7 +3128,12 @@ impl Owner<'_> {
                 self.discarded(id, use_);
                 out
             }
-            ExprKind::Call { args, .. } => self.call(id, None, self.ast.list(args), use_),
+            ExprKind::Call { callee, args } => {
+                let receiver =
+                    matches!(self.typed.callees[id.index()], Some(Callee::CallFn { .. }))
+                        .then_some(callee);
+                self.call(id, receiver, self.ast.list(args), use_)
+            }
             ExprKind::MethodCall { receiver, args, .. } => {
                 self.call(id, Some(receiver), self.ast.list(args), use_)
             }
@@ -2981,8 +3183,31 @@ impl Owner<'_> {
             }
             ExprKind::Own { kind, place } => self.own(id, kind, place, use_),
             ExprKind::Adj(call) => {
-                self.check_adj(call);
-                self.expr(call, use_)
+                if let ExprKind::Block(body) = ast.expr(call).kind {
+                    self.reversible.push(self.order);
+                    self.block(body, Use::Discard);
+                    self.reversible.pop();
+                    Vec::new()
+                } else {
+                    self.check_adj(call);
+                    self.expr(call, use_)
+                }
+            }
+            ExprKind::Try(inner) => {
+                let carried = self.expr(inner, Use::Value);
+                if self.returns_ref {
+                    self.check_returned_ref(&carried);
+                }
+                let moved_mark = self.moved.len();
+                self.check_consumed(0, expr.span);
+                self.moved.truncate(moved_mark);
+                self.discarded(id, use_);
+                if use_ == Use::Discard {
+                    self.release(&carried);
+                    Vec::new()
+                } else {
+                    carried
+                }
             }
             ExprKind::BraTest { operand, parts, .. } => {
                 self.not_reversible(expr.span, "measuring");
@@ -3068,14 +3293,49 @@ impl Owner<'_> {
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond, Use::Read);
-                self.loop_body(body, Vec::new(), None);
+                let mut mutated = Vec::new();
+                assigned_locals_in_block(ast, self.typed, body, &mut mutated);
+                self.facts
+                    .retain(|f| !mutated.iter().any(|&local| f.mentions(local)));
+                let mut cond_facts = Vec::new();
+                facts::facts_from(ast, self.typed, cond, true, &mut cond_facts);
+                self.loop_body(body, cond_facts, None);
                 Vec::new()
             }
+            ExprKind::Loop(body) => {
+                let mut mutated = Vec::new();
+                assigned_locals_in_block(ast, self.typed, body, &mut mutated);
+                self.facts
+                    .retain(|f| !mutated.iter().any(|&local| f.mentions(local)));
+                let break_lends = self.loop_body(body, Vec::new(), None);
+                self.discarded(id, use_);
+                let keep = use_ != Use::Discard && self.typed.types.has_ref(self.typed.ty(id));
+                if keep {
+                    let mut out = Vec::with_capacity(break_lends.len());
+                    for mut lend in break_lends {
+                        lend.holder = Holder::Pending;
+                        lend.alive = true;
+                        self.lends.push(lend);
+                        out.push(self.lends.len() - 1);
+                    }
+                    out
+                } else {
+                    Vec::new()
+                }
+            }
             ExprKind::For {
-                start, end, body, ..
+                start,
+                end,
+                inclusive,
+                body,
+                ..
             } => {
                 self.expr(start, Use::Read);
                 self.expr(end, Use::Read);
+                let mut mutated = Vec::new();
+                assigned_locals_in_block(ast, self.typed, body, &mut mutated);
+                self.facts
+                    .retain(|f| !mutated.iter().any(|&local| f.mentions(local)));
                 let mut new = Vec::new();
                 let var = match self.typed.res[id.index()] {
                     Res::Local(local) => Some(local),
@@ -3084,9 +3344,43 @@ impl Owner<'_> {
                 if let Some(var) = var {
                     let start = facts::linear(ast, self.typed, start);
                     let end = facts::linear(ast, self.typed, end);
-                    facts::loop_facts(var, start, end, &mut new);
+                    facts::loop_facts(var, start, end, inclusive, &mut new);
                 }
-                self.loop_body(body, new, var);
+                let _ = self.loop_body(body, new, var);
+                Vec::new()
+            }
+            ExprKind::ForEach { iter, body, .. } => {
+                let is_iterator = self.typed.callees[id.index()].is_some();
+                if let Some(callee) = self.typed.callees[id.index()] {
+                    self.callee_rules(Some(callee), expr.span);
+                }
+                let iter_use = if is_iterator { Use::Value } else { Use::Read };
+                let carried = self.expr(iter, iter_use);
+                for &i in &carried {
+                    self.lends[i].holder = Holder::ForIter(id);
+                }
+                // Hold a shared lend on the iterable place (for arrays/`Vec`) across the loop
+                // body so the body cannot mutate the collection while iterating over it (N005).
+                if !is_iterator
+                    && is_place_expr(ast, iter)
+                    && let Some(place) = self.place_of(iter)
+                {
+                    let _ = self.lend_place(&place, iter, false, false, Holder::ForIter(id));
+                }
+                let mut mutated = Vec::new();
+                assigned_locals_in_block(ast, self.typed, body, &mut mutated);
+                self.facts
+                    .retain(|f| !mutated.iter().any(|&local| f.mentions(local)));
+                let var = match self.typed.res[id.index()] {
+                    Res::Local(local) => Some(local),
+                    _ => None,
+                };
+                let _ = self.loop_body(body, Vec::new(), var);
+                for lend in &mut self.lends {
+                    if lend.holder == Holder::ForIter(id) {
+                        lend.alive = false;
+                    }
+                }
                 Vec::new()
             }
             ExprKind::Ctrl { controls, body } => {
@@ -3094,6 +3388,156 @@ impl Owner<'_> {
                 Vec::new()
             }
             ExprKind::With { with, body } => self.with_do(with, body, use_),
+            ExprKind::Closure { .. } => self.closure_expr(id, use_),
+        }
+    }
+
+    /// Checks a closure's capture lends/moves in the outer scope, and checks the closure's
+    /// body in an isolated ownership frame (`spec/types.md` §6).
+    fn closure_expr(&mut self, id: ExprId, use_: Use) -> Carried {
+        let Some(info) = self.typed.closures.get(&id).cloned() else {
+            return Vec::new();
+        };
+        let keep = use_ != Use::Discard && self.typed.types.has_ref(self.typed.ty(id));
+        let mut carried = Vec::new();
+        // 1. Apply each capture's read / lend / move in the enclosing scope.
+        for cap in &info.captures {
+            let place = Place {
+                root: cap.outer,
+                proj: Vec::new(),
+            };
+            match cap.mode {
+                crate::check::CaptureMode::Copy => {
+                    self.report_moved(&place, cap.span);
+                    self.check_lend_conflicts(&place, false, cap.span, None);
+                    carried.extend(self.clone_origin_lends(cap.outer));
+                }
+                crate::check::CaptureMode::Move => {
+                    if self.lin(cap.ty) != Kind::Copyable {
+                        self.move_place(&place, cap.ty, cap.span);
+                    } else {
+                        self.report_moved(&place, cap.span);
+                        self.check_lend_conflicts(&place, false, cap.span, None);
+                    }
+                    carried.extend(self.clone_origin_lends(cap.outer));
+                }
+                crate::check::CaptureMode::Ref => {
+                    if let Some(i) = self.lend_place(&place, id, false, false, Holder::Pending) {
+                        carried.push(i);
+                    }
+                    carried.extend(self.clone_origin_lends(cap.outer));
+                }
+                crate::check::CaptureMode::Mut => {
+                    if !self
+                        .typed
+                        .types
+                        .is_pure_quantum(self.typed.types.deref(cap.ty))
+                        && !self.is_reference(cap.outer)
+                        && !self.typed.local(cap.outer).mutable
+                    {
+                        let name = self.name(cap.outer).to_string();
+                        self.error(
+                            "N015",
+                            cap.span,
+                            format!(
+                                "`{name}` is not declared `let mut`, so this closure cannot mutate it"
+                            ),
+                        )
+                        .help = Some(format!("declare it with `let mut {name}`"));
+                    }
+                    if let Some(i) = self.lend_place(&place, id, true, false, Holder::Pending) {
+                        carried.push(i);
+                    }
+                    carried.extend(self.clone_origin_lends(cap.outer));
+                }
+            }
+        }
+        // 2. Check the closure body in an isolated ownership frame.
+        let saved_scope = std::mem::take(&mut self.scope);
+        let saved_moved = std::mem::take(&mut self.moved);
+        let saved_lends = std::mem::take(&mut self.lends);
+        let saved_facts = std::mem::take(&mut self.facts);
+        let saved_loops = std::mem::take(&mut self.loops);
+        let saved_rev = std::mem::take(&mut self.reversible);
+        let saved_in_with = std::mem::take(&mut self.in_with);
+        let saved_returns_ref =
+            std::mem::replace(&mut self.returns_ref, self.typed.types.has_ref(info.ret));
+        let saved_current_fn = self.current_fn.take();
+        let saved_diverged = std::mem::replace(&mut self.diverged, false);
+
+        for cap in &info.captures {
+            self.declare(cap.inner, false);
+        }
+        for &p in &info.params {
+            self.declare(p, false);
+        }
+        let body_use = if self.typed.ty(info.body) == Ty::UNIT {
+            Use::Discard
+        } else {
+            Use::Value
+        };
+        let body_carried = self.expr(info.body, body_use);
+        if self.returns_ref {
+            self.check_returned_ref(&body_carried);
+        }
+        self.release(&body_carried);
+        if !self.diverged {
+            // Only linear parameters and linear `Move` captures need consumption inside the body.
+            let body_span = self.ast.expr(info.body).span;
+            for cap in &info.captures {
+                if cap.mode == crate::check::CaptureMode::Move && self.lin(cap.ty) == Kind::Linear {
+                    let place = Place {
+                        root: cap.inner,
+                        proj: Vec::new(),
+                    };
+                    if !self.fully_moved(&place, cap.ty) && !self.locals[cap.inner.index()].zero {
+                        let name = self.name(cap.inner).to_string();
+                        self.error(
+                            "N003",
+                            body_span,
+                            format!(
+                                "captured linear value `{name}` is not consumed by this closure"
+                            ),
+                        );
+                    }
+                }
+            }
+            for &p in &info.params {
+                let pty = self.typed.local(p).ty;
+                if self.lin(pty) == Kind::Linear {
+                    let place = Place {
+                        root: p,
+                        proj: Vec::new(),
+                    };
+                    if !self.fully_moved(&place, pty) && !self.locals[p.index()].zero {
+                        let name = self.name(p).to_string();
+                        self.error(
+                            "N003",
+                            body_span,
+                            format!("`{name}` is not consumed before the closure ends"),
+                        );
+                    }
+                }
+            }
+        }
+
+        self.scope = saved_scope;
+        self.moved = saved_moved;
+        self.lends = saved_lends;
+        self.facts = saved_facts;
+        self.loops = saved_loops;
+        self.reversible = saved_rev;
+        self.in_with = saved_in_with;
+        self.returns_ref = saved_returns_ref;
+        self.current_fn = saved_current_fn;
+        self.diverged = saved_diverged;
+
+        self.discarded(id, use_);
+        if keep {
+            carried
+        } else {
+            self.release(&carried);
+            Vec::new()
         }
     }
 
@@ -3110,10 +3554,18 @@ impl Owner<'_> {
             ExprKind::Array(elems) | ExprKind::Tuple(elems) => {
                 ast.list(elems).iter().all(|&e| self.expr_is_zero(e))
             }
-            ExprKind::StructLit { fields, .. } => ast
-                .list(fields)
-                .iter()
-                .all(|f| f.value.is_none_or(|v| self.expr_is_zero(v))),
+            ExprKind::StructLit { fields, .. } => ast.list(fields).iter().all(|f| match f.value {
+                Some(v) => self.expr_is_zero(v),
+                None => self
+                    .scope
+                    .iter()
+                    .rev()
+                    .find(|&&l| self.typed.local(l).name == f.name)
+                    .is_some_and(|&l| {
+                        self.lin(self.typed.local(l).ty) == Kind::Copyable
+                            || self.locals[l.index()].zero
+                    }),
+            }),
             ExprKind::Call { args, .. }
                 if matches!(self.typed.callees[id.index()], Some(Callee::Variant(..))) =>
             {
@@ -3173,13 +3625,13 @@ impl Owner<'_> {
         true
     }
 
-    fn loop_body(&mut self, body: BlockId, facts: Vec<Fact>, var: Option<LocalId>) {
+    fn loop_body(&mut self, body: BlockId, facts: Vec<Fact>, var: Option<LocalId>) -> Vec<Lend> {
         let keep_facts = !self.in_with.is_empty();
         let facts_mark = self.facts.len();
         let scope_mark = self.scope.len();
         let before_zero: Vec<bool> = self.locals.iter().map(|l| l.zero).collect();
         let before_lends: Vec<bool> = self.lends.iter().map(|l| l.alive).collect();
-        self.loops.push(scope_mark);
+        self.loops.push((scope_mark, Vec::new()));
         if let Some(var) = var {
             self.declare(var, false);
         }
@@ -3191,8 +3643,12 @@ impl Owner<'_> {
         };
         self.block(body, Use::Discard);
         self.facts.truncate(body_facts_mark);
+        if !self.diverged {
+            let end = self.closing(body);
+            self.check_consumed(scope_mark, end);
+        }
         self.leave_scope(scope_mark);
-        self.loops.pop();
+        let (_, break_lends) = self.loops.pop().expect("balanced loops stack");
         // A loop may run zero times, so outer-local lends alive before it can still be alive.
         for (lend, &was_alive) in self.lends.iter_mut().zip(&before_lends) {
             lend.alive |= was_alive;
@@ -3204,6 +3660,7 @@ impl Owner<'_> {
         }
         // A loop may run zero times, and `break` leaves it.
         self.diverged = false;
+        break_lends
     }
 
     fn if_expr(
@@ -3339,7 +3796,7 @@ impl Owner<'_> {
         let scrutinee_zero = lent.is_none() && self.expr_is_zero(scrutinee);
         let keep = use_ != Use::Discard && self.typed.types.has_ref(self.typed.ty(id));
         let before = self.moved.clone();
-        let before_zero: Vec<bool> = self.locals.iter().map(|l| l.zero).collect();
+        let mut before_zero: Vec<bool> = self.locals.iter().map(|l| l.zero).collect();
         let before_lends: Vec<bool> = self.lends.iter().map(|l| l.alive).collect();
         let mut merged: Option<Vec<Moved>> = None;
         let mut merged_zero: Option<Vec<bool>> = None;
@@ -3409,6 +3866,28 @@ impl Owner<'_> {
                         cloned.push(self.lends.len() - 1);
                     }
                     self.attach_carried(&holders, &cloned);
+                }
+            }
+            if let Some(guard) = arm.guard {
+                let moved_before_guard = self.moved.len();
+                let guard_carried = self.expr(guard, Use::Read);
+                self.release(&guard_carried);
+                // If a guard mutates a |0⟩ qubit and returns false, later arms see the mutation.
+                for (bz, l) in before_zero.iter_mut().zip(&self.locals) {
+                    *bz &= l.zero;
+                }
+                if self.moved.len() > moved_before_guard {
+                    let gspan = self.ast.expr(guard).span;
+                    self.error(
+                        "N009",
+                        gspan,
+                        "a `match` guard cannot move a linear value: if the guard is false, the value is still needed by later arms",
+                    );
+                }
+                if self.diverged {
+                    self.diverged = false;
+                    self.leave_scope(scope_mark);
+                    continue;
                 }
             }
             let carried = self.expr(arm.body, use_);
@@ -3521,10 +4000,12 @@ impl Owner<'_> {
         merged
     }
 
-    fn ctrl(&mut self, controls: List<ExprId>, body: BlockId) {
+    fn ctrl(&mut self, controls: List<noev_syntax::ast::CtrlControl>, body: BlockId) {
         let mut placed: Vec<(Place, Span)> = Vec::new();
         let mut held = Vec::new();
-        for &control in self.ast.list(controls) {
+        let outer_lends = self.lends.len();
+        for &ctrl_item in self.ast.list(controls) {
+            let control = ctrl_item.expr;
             self.place_subexprs(control);
             let span = self.ast.expr(control).span;
             let Some(place) = self.place_of(control) else {
@@ -3544,6 +4025,35 @@ impl Owner<'_> {
                             span,
                             format!("cannot prove `{text}` is different from the other controls"),
                         );
+                    }
+                }
+            }
+            // Also reject overlapping controls from an enclosing `ctrl` block (e.g. `ctrl a { ctrl !a { … } }`).
+            for i in 0..outer_lends {
+                if !self.lends[i].alive || self.lends[i].holder != Holder::Control {
+                    continue;
+                }
+                let other_place = self.lends[i].place.clone();
+                let other_span = self.lends[i].span;
+                match self.overlap(&place, &other_place) {
+                    Overlap::Disjoint => {}
+                    Overlap::Overlaps => {
+                        let text = self.expr_text(control);
+                        self.error(
+                            "N005",
+                            span,
+                            format!("`{text}` is already a control of an enclosing block"),
+                        )
+                        .with_label_mut(other_span, "control here");
+                    }
+                    Overlap::Unproven => {
+                        let text = self.expr_text(control);
+                        self.error(
+                            "N017",
+                            span,
+                            format!("cannot prove `{text}` is different from an enclosing control"),
+                        )
+                        .with_label_mut(other_span, "control here");
                     }
                 }
             }
@@ -3722,7 +4232,7 @@ impl Owner<'_> {
         let ok = match callee {
             Callee::Builtin(b) => b.reversible(),
             Callee::Convert(_) | Callee::TryConvert(_) => true,
-            Callee::Variant(..) | Callee::FnPtr => false,
+            Callee::Variant(..) | Callee::FnPtr | Callee::CallFn { .. } => false,
             Callee::Fn(f) => self.reversible_fn(f),
         };
         if !ok {
@@ -3825,6 +4335,20 @@ impl Owner<'_> {
                 }
             }
             Node::Expr(e, _) => {
+                if let Some(info) = typed.closures.get(&e) {
+                    for cap in &info.captures {
+                        if cap.outer.index() < first {
+                            let ty = typed.local(cap.outer).ty;
+                            if typed.types.linearity_assuming(ty, &assume) != Kind::Copyable {
+                                problems.push((cap.outer, cap.span, "uses"));
+                            } else if typed.types.has_ref(ty) {
+                                problems.push((cap.outer, cap.span, "uses the reference"));
+                            } else if cap.mode == crate::check::CaptureMode::Mut {
+                                problems.push((cap.outer, cap.span, "lends"));
+                            }
+                        }
+                    }
+                }
                 if let Some(l) = outside(e) {
                     let ty = typed.local(l).ty;
                     if typed.types.linearity_assuming(ty, &assume) != Kind::Copyable {
@@ -4292,13 +4816,18 @@ impl Owner<'_> {
             .filter(|i| !carried.contains(i))
             .collect();
         self.release(&finished);
-        // `q.reset()` puts a whole owned `Qubit` back in |0⟩ (`spec/ownership.md` §9).
-        if callee == Some(Callee::Builtin(Builtin::Reset))
-            && let Some(target) = receiver.or_else(|| args.first().copied())
+        // `q.reset()` and `q.measure_reset()` put a whole owned `Qubit` or `[Qubit; N]` back in |0⟩ (`spec/ownership.md` §9).
+        if matches!(
+            callee,
+            Some(Callee::Builtin(Builtin::Reset | Builtin::MeasureReset))
+        ) && let Some(target) = receiver.or_else(|| args.first().copied())
             && let Some(place) = self.place_of(target)
             && place.proj.is_empty()
             && !self.is_reference(place.root)
-            && self.typed.local(place.root).ty == Ty::QUBIT
+            && matches!(
+                self.typed.types.kind(self.typed.local(place.root).ty),
+                TyKind::Qubit | TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _)
+            )
         {
             self.locals[place.root.index()].zero = true;
         }
@@ -4451,9 +4980,33 @@ impl Owner<'_> {
         found
     }
 
-    /// N024: the sizes a call's callee subtracts in must be proven at least 0, from the
-    /// sizes given and the facts here.
+    /// N024: the sizes a call's callee subtracts in (or `split::<K>`'s `N - K`) must be
+    /// proven at least 0, from the sizes given and the facts here.
     fn check_size_requirements(&mut self, call: ExprId, span: Span) {
+        if self.typed.callees[call.index()] == Some(Callee::Builtin(Builtin::Split)) {
+            let mut required = Vec::new();
+            self.typed
+                .types
+                .size_requirements(self.typed.ty(call), &mut required);
+            for size in required {
+                let Some(form) = facts::size_form(&self.typed.types, size) else {
+                    continue;
+                };
+                if facts::at_least_zero(&self.facts, &form) {
+                    continue;
+                }
+                let shown = self.typed.types.display(size, self.ast);
+                self.error(
+                    "N024",
+                    span,
+                    format!("`split` needs `{shown}` to be at least 0, which is not proven here"),
+                )
+                .help = Some(format!(
+                    "prove it first with `assert`, as in `assert 0 <= {shown}`"
+                ));
+            }
+            return;
+        }
         let Some(Callee::Fn(f)) = self.typed.callees[call.index()] else {
             return;
         };
@@ -4500,6 +5053,7 @@ impl Owner<'_> {
                 (false, true, String::new())
             }
             Callee::FnPtr => (true, false, "C function pointer".to_string()),
+            Callee::CallFn { .. } => (false, false, "closure".to_string()),
             Callee::Fn(f) => (
                 self.typed.fns[f.index()].sig.is_unsafe,
                 self.reversible_fn(f),
@@ -4581,20 +5135,27 @@ impl Owner<'_> {
                         self.read(&place, receiver_expr.span);
                     } else {
                         let text = self.expr_text(receiver);
-                        self.error(
-                            "N001",
-                            receiver_expr.span,
-                            format!("`{method}` takes ownership of `{text}`"),
-                        )
-                        .help = Some(match operator {
-                            Some(op @ ("-" | "~"))
-                                if matches!(self.ast.expr(call).kind, ExprKind::Unary { .. }) =>
-                            {
-                                format!("write `{op}(mv {text})`")
-                            }
-                            Some(op) => format!("write `mv {text} {op} …`"),
-                            None => format!("write `mv {text}.{method}()`"),
-                        });
+                        let (msg, help) = if method.is_empty() {
+                            (
+                                format!("calling `{text}` takes ownership of `{text}`"),
+                                format!("write `(mv {text})(…)`"),
+                            )
+                        } else {
+                            let help = match operator {
+                                Some(op @ ("-" | "~"))
+                                    if matches!(
+                                        self.ast.expr(call).kind,
+                                        ExprKind::Unary { .. }
+                                    ) =>
+                                {
+                                    format!("write `{op}(mv {text})`")
+                                }
+                                Some(op) => format!("write `mv {text} {op} …`"),
+                                None => format!("write `mv {text}.{method}()`"),
+                            };
+                            (format!("`{method}` takes ownership of `{text}`"), help)
+                        };
+                        self.error("N001", receiver_expr.span, msg).help = Some(help);
                         self.move_place(&place, ty, receiver_expr.span);
                     }
                     return Vec::new();
@@ -4952,7 +5513,7 @@ impl Owner<'_> {
                 Some(live) => live.contains(&self.current_live, l),
                 None => true,
             },
-            Holder::Pending | Holder::Control | Holder::With => true,
+            Holder::Pending | Holder::Control | Holder::With | Holder::ForIter(_) => true,
         }
     }
 
@@ -5013,6 +5574,9 @@ impl Owner<'_> {
                         Holder::Control => format!("`{name}` is a control of this block"),
                         Holder::With => {
                             format!("`{name}` was used in `with` and can only be read in `do`")
+                        }
+                        Holder::ForIter(_) => {
+                            format!("`{name}` is being iterated over in this `for` loop")
                         }
                         Holder::Local(l) => {
                             format!("`{name}` is already lent to `{}`", self.name(l))
@@ -5097,6 +5661,7 @@ impl Owner<'_> {
                 Holder::Local(l) => format!(" to `{}`", self.name(l)),
                 Holder::Control => " as a control".into(),
                 Holder::With => " to `with`".into(),
+                Holder::ForIter(_) => " to this `for` loop".into(),
                 Holder::Pending => String::new(),
             };
             self.error(
@@ -5186,6 +5751,7 @@ impl Owner<'_> {
         self.check_lend_conflicts(place, mutable, span, None);
         if mutable {
             self.locals[root.index()].zero = false;
+            self.facts.retain(|f| !f.mentions(root));
         }
         if !self.with_touched.is_empty() && self.lin(self.typed.types.deref(ty)) != Kind::Copyable {
             let order = self.locals[root.index()].order;
@@ -5228,8 +5794,11 @@ impl Owner<'_> {
                     ty = field_ty;
                 }
                 (TyKind::Tuple(elems), Proj::Field(i)) => {
+                    let Some(&elem_ty) = elems.get(*i as usize) else {
+                        break;
+                    };
                     text.push_str(&format!(".{i}"));
-                    ty = elems[*i as usize];
+                    ty = elem_ty;
                 }
                 (&TyKind::Array(elem, _) | &TyKind::SizedArray(elem, _), Proj::Index(index)) => {
                     let index = index
@@ -5324,6 +5893,172 @@ impl Owner<'_> {
 
 fn facts_constant(value: i64) -> Linear {
     facts::constant_form(value)
+}
+
+/// Collects every local variable whose root is assigned inside `block` (including nested
+/// control flow), so `while`/`loop` can drop stale pre-loop facts mentioning mutated locals.
+fn assigned_locals_in_block(ast: &Ast, typed: &Typed, block: BlockId, out: &mut Vec<LocalId>) {
+    for &stmt in ast.list(ast.block(block).stmts) {
+        match ast.stmt(stmt).kind {
+            StmtKind::Assign { place, value, .. } => {
+                if let Some(root) = place_root_local(ast, typed, place)
+                    && !out.contains(&root)
+                {
+                    out.push(root);
+                }
+                assigned_locals_in_expr(ast, typed, place, out);
+                assigned_locals_in_expr(ast, typed, value, out);
+            }
+            StmtKind::Let { init, .. } => assigned_locals_in_expr(ast, typed, init, out),
+            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+                assigned_locals_in_expr(ast, typed, e, out);
+            }
+            StmtKind::Assert { cond, msg } => {
+                assigned_locals_in_expr(ast, typed, cond, out);
+                if let Some(m) = msg {
+                    assigned_locals_in_expr(ast, typed, m, out);
+                }
+            }
+            StmtKind::Expr { expr, .. } => assigned_locals_in_expr(ast, typed, expr, out),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+        }
+    }
+}
+
+fn place_root_local(ast: &Ast, typed: &Typed, mut expr: ExprId) -> Option<LocalId> {
+    loop {
+        match ast.expr(expr).kind {
+            ExprKind::Name(_) => {
+                return match typed.res[expr.index()] {
+                    Res::Local(l) => Some(l),
+                    _ => None,
+                };
+            }
+            ExprKind::Field { base, .. }
+            | ExprKind::TupleIndex { base, .. }
+            | ExprKind::Index { base, .. } => expr = base,
+            ExprKind::Own { place, .. } => expr = place,
+            _ => return None,
+        }
+    }
+}
+
+fn assigned_locals_in_expr(ast: &Ast, typed: &Typed, expr: ExprId, out: &mut Vec<LocalId>) {
+    if typed.adjust[expr.index()] == (Adjust::Lend { mutable: true })
+        && let Some(root) = place_root_local(ast, typed, expr)
+        && !out.contains(&root)
+    {
+        out.push(root);
+    }
+    match ast.expr(expr).kind {
+        ExprKind::Own {
+            kind: OwnKind::Mut,
+            place,
+        } => {
+            if let Some(root) = place_root_local(ast, typed, place)
+                && !out.contains(&root)
+            {
+                out.push(root);
+            }
+            assigned_locals_in_expr(ast, typed, place, out);
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Loop(b) => {
+            assigned_locals_in_block(ast, typed, b, out);
+        }
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            assigned_locals_in_expr(ast, typed, cond, out);
+            assigned_locals_in_block(ast, typed, then, out);
+            if let Some(e) = otherwise {
+                assigned_locals_in_expr(ast, typed, e, out);
+            }
+        }
+        ExprKind::While { cond, body } => {
+            assigned_locals_in_expr(ast, typed, cond, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::For {
+            start, end, body, ..
+        } => {
+            assigned_locals_in_expr(ast, typed, start, out);
+            assigned_locals_in_expr(ast, typed, end, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::ForEach { iter, body, .. } => {
+            assigned_locals_in_expr(ast, typed, iter, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            assigned_locals_in_expr(ast, typed, scrutinee, out);
+            for arm in ast.list(arms) {
+                if let Some(g) = arm.guard {
+                    assigned_locals_in_expr(ast, typed, g, out);
+                }
+                assigned_locals_in_expr(ast, typed, arm.body, out);
+            }
+        }
+        ExprKind::Ctrl { controls, body } => {
+            for c in ast.list(controls) {
+                assigned_locals_in_expr(ast, typed, c.expr, out);
+            }
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::With { with, body } => {
+            assigned_locals_in_block(ast, typed, with, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::Adj(inner) | ExprKind::Try(inner) | ExprKind::Unary { operand: inner, .. } => {
+            assigned_locals_in_expr(ast, typed, inner, out);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            assigned_locals_in_expr(ast, typed, lhs, out);
+            assigned_locals_in_expr(ast, typed, rhs, out);
+        }
+        ExprKind::Call { callee, args } => {
+            assigned_locals_in_expr(ast, typed, callee, out);
+            for &a in ast.list(args) {
+                assigned_locals_in_expr(ast, typed, a, out);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            assigned_locals_in_expr(ast, typed, receiver, out);
+            for &a in ast.list(args) {
+                assigned_locals_in_expr(ast, typed, a, out);
+            }
+        }
+        ExprKind::Array(elems) | ExprKind::Tuple(elems) => {
+            for &e in ast.list(elems) {
+                assigned_locals_in_expr(ast, typed, e, out);
+            }
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            assigned_locals_in_expr(ast, typed, value, out);
+            assigned_locals_in_expr(ast, typed, count, out);
+        }
+        ExprKind::Field { base, .. } | ExprKind::TupleIndex { base, .. } => {
+            assigned_locals_in_expr(ast, typed, base, out);
+        }
+        ExprKind::Index { base, index } => {
+            assigned_locals_in_expr(ast, typed, base, out);
+            assigned_locals_in_expr(ast, typed, index, out);
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for f in ast.list(fields) {
+                if let Some(v) = f.value {
+                    assigned_locals_in_expr(ast, typed, v, out);
+                }
+            }
+        }
+        ExprKind::Own { place, .. } => assigned_locals_in_expr(ast, typed, place, out),
+        ExprKind::Sample { shots, body } => {
+            assigned_locals_in_expr(ast, typed, shots, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        _ => {}
+    }
 }
 
 /// Whether `prefix` is `place` or contains it.

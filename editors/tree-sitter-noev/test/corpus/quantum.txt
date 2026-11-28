@@ -97,12 +97,14 @@ fn f() {
               (identifier)
               (arguments)))))
       (ctrl_expression
-        (place_index
-          (identifier)
-          (integer))
-        (place_index
-          (identifier)
-          (integer))
+        (ctrl_control
+          (place_index
+            (identifier)
+            (integer)))
+        (ctrl_control
+          (place_index
+            (identifier)
+            (integer)))
         (block
           (method_call_expression
             (identifier)
@@ -249,3 +251,222 @@ fn main() {
             (arguments
               (integer)))
           (ket))))))
+
+================================================================================
+Negative quantum controls
+================================================================================
+
+fn f() {
+    ctrl !a, b, !r[0] { t.x() }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (ctrl_expression
+        (ctrl_control
+          (identifier))
+        (ctrl_control
+          (identifier))
+        (ctrl_control
+          (place_index
+            (identifier)
+            (integer)))
+        (block
+          (method_call_expression
+            (identifier)
+            (method_identifier)
+            (arguments)))))))
+
+================================================================================
+Block-level adjoint
+================================================================================
+
+fn f() {
+    adj {
+        a.h()
+        ctrl a { b.x() }
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (adj_expression
+        (block
+          (method_call_expression
+            (identifier)
+            (method_identifier)
+            (arguments))
+          (ctrl_expression
+            (ctrl_control
+              (identifier))
+            (block
+              (method_call_expression
+                (identifier)
+                (method_identifier)
+                (arguments)))))))))
+
+================================================================================
+Inclusive range loop
+================================================================================
+
+fn f() {
+    for i in 0..=3 {
+        r[i].x()
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (for_expression
+        (identifier)
+        (integer)
+        (integer)
+        (block
+          (method_call_expression
+            (index_expression
+              (identifier)
+              (identifier))
+            (method_identifier)
+            (arguments)))))))
+
+================================================================================
+Loop expression with break value
+================================================================================
+
+fn f() -> Int {
+    let x = loop {
+        break 42
+    }
+    x
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (type_path
+      (type_identifier))
+    (block
+      (let_declaration
+        (identifier)
+        (loop_expression
+          (block
+            (break_statement
+              (integer)))))
+      (identifier))))
+
+================================================================================
+Module-level const item
+================================================================================
+
+pub const QUBITS: Int = 4
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_item
+    (visibility_modifier)
+    (identifier)
+    (type_path
+      (type_identifier))
+    (integer)))
+
+================================================================================
+Try operator
+================================================================================
+
+fn f(s: String) -> Result<Int, String> {
+    let n = s.parse_int()?
+    Ok(n)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (generic_type
+      (type_path
+        (type_identifier))
+      (type_path
+        (type_identifier))
+      (type_path
+        (type_identifier)))
+    (block
+      (let_declaration
+        (identifier)
+        (try_expression
+          (method_call_expression
+            (identifier)
+            (method_identifier)
+            (arguments))))
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier))))))
+
+================================================================================
+Match guards and or-patterns
+================================================================================
+
+fn f(x: Int) -> Int {
+    match x {
+        0 | 1 => 1,
+        n if n > 2 => n,
+        _ => 0,
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (type_path
+      (type_identifier))
+    (block
+      (match_expression
+        (identifier)
+        (match_arm
+          (or_pattern
+            (literal_pattern
+              (integer))
+            (literal_pattern
+              (integer)))
+          (integer))
+        (match_arm
+          (identifier)
+          (binary_expression
+            (identifier)
+            (integer))
+          (identifier))
+        (match_arm
+          (wildcard)
+          (integer))))))

@@ -1,0 +1,20 @@
+// `measure_reset` is irreversible (N013).
+rev fn bad_rev(q: mut Qubit) -> Bit {
+    q.measure_reset()           //~ N013
+}
+
+fn bad_ctrl() {
+    let a = |0>
+    let b = |0>
+    ctrl a {
+        let _ = b.measure_reset() //~ N013
+    }
+    mv a.discard()
+    mv b.discard()
+}
+
+fn bad_adj() {
+    let q = |0>
+    let _ = adj q.measure_reset() //~ N014
+    mv q.discard()
+}

@@ -1,0 +1,11 @@
+// Inclusive range bounds prove in-range and disjoint qubit indices.
+fn apply_all(r: mut [Qubit; 4]) {
+    for i in 0..=3 {
+        r[i].h()
+    }
+    for i in 0..=2 {
+        for j in i + 1..=3 {
+            ctrl r[i] { r[j].x() }
+        }
+    }
+}

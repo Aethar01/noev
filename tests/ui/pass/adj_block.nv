@@ -1,0 +1,16 @@
+// Valid block-level adjoints, including inside `rev fn` and `ctrl`.
+rev fn unprepare(a: mut Qubit, b: mut Qubit) {
+    adj {
+        a.h()
+        ctrl a { b.x() }
+    }
+}
+
+fn ok() -> (Bit, Bit) {
+    let a = |0>
+    let b = |0>
+    a.h()
+    ctrl a { b.x() }
+    unprepare(a, b)
+    (mv a.measure(), mv b.measure())
+}

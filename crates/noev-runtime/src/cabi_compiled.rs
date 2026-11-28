@@ -1972,6 +1972,110 @@ pub unsafe extern "C" fn noev_rt_dist_most_likely(
     true
 }
 
+/// Writes the number of distinct outcomes in `dist` into `*out` (tagged `Int`).
+/// Returns `false` if `dist` is invalid or was not executed.
+///
+/// # Safety
+/// `rt` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn noev_rt_dist_len(rt: *mut NoevRuntime, dist: u64, out: *mut i64) -> bool {
+    let rt = unsafe { &mut *rt };
+    let Some(d) = rt.distributions.get(dist as usize) else {
+        rt.fail_err(RuntimeError::new("invalid distribution"));
+        return false;
+    };
+    if d.not_run {
+        rt.fail_err(RuntimeError::unknown(
+            "the program reads a `sample`'s results",
+        ));
+        return false;
+    }
+    let val = encode_int(rt, Int::Small(d.outcomes.len() as i64));
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+    true
+}
+
+/// Writes `Vec<(T, Int)>` of `(outcome, count)` pairs from `dist` into `out_ptr`.
+///
+/// # Safety
+/// `rt`, `out_ptr`, and `desc` (describing `Vec<(T, Int)>`) must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn noev_rt_dist_outcomes(
+    rt: *mut NoevRuntime,
+    dist: u64,
+    out_ptr: *mut u8,
+    desc: *const NoevTypeDesc,
+) -> bool {
+    let rt = unsafe { &mut *rt };
+    let Some(d) = rt.distributions.get(dist as usize).cloned() else {
+        return rt.fail_err(RuntimeError::new("invalid distribution"));
+    };
+    if d.not_run {
+        return rt.fail_err(RuntimeError::unknown(
+            "the program reads a `sample`'s results",
+        ));
+    }
+    let pairs: Vec<Value> = d
+        .outcomes
+        .iter()
+        .map(|o| {
+            Value::Aggregate(vec![
+                o.value.clone(),
+                Value::Int(crate::int::Int::from(o.count as i64)),
+            ])
+        })
+        .collect();
+    let vec_val = Value::Vec(std::rc::Rc::new(std::cell::RefCell::new(pairs)));
+    unsafe { write_native(rt, &vec_val, out_ptr, &*desc) };
+    true
+}
+
+/// Combines two distributions' shot counts and returns a new distribution handle.
+///
+/// # Safety
+/// `rt` and `out_dist` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn noev_rt_dist_combine(
+    rt: *mut NoevRuntime,
+    dist_a: u64,
+    dist_b: u64,
+    out_dist: *mut u64,
+) -> bool {
+    let rt = unsafe { &mut *rt };
+    let (Some(a), Some(b)) = (
+        rt.distributions.get(dist_a as usize).cloned(),
+        rt.distributions.get(dist_b as usize).cloned(),
+    ) else {
+        return rt.fail_err(RuntimeError::new("invalid distribution"));
+    };
+    if a.not_run || b.not_run {
+        return rt.fail_err(RuntimeError::unknown(
+            "the program reads a `sample`'s results",
+        ));
+    }
+    let mut merged = a.outcomes.clone();
+    for o in &b.outcomes {
+        if let Some(existing) = merged.iter_mut().find(|e| e.key == o.key) {
+            existing.count += o.count;
+        } else {
+            merged.push(o.clone());
+        }
+    }
+    merged.sort_by(|x, y| y.count.cmp(&x.count).then_with(|| x.key.cmp(&y.key)));
+    let combined = std::rc::Rc::new(crate::value::Distribution {
+        shots: a.shots + b.shots,
+        outcomes: merged,
+        not_run: false,
+        from_circuit: a.from_circuit && b.from_circuit,
+    });
+    let handle = rt.distributions.len() as u64;
+    rt.distributions.push(combined);
+    unsafe { *out_dist = handle };
+    true
+}
+
 // ---------------------------------------------------------------------------------------
 // Computed labels & unitary matrices
 // ---------------------------------------------------------------------------------------

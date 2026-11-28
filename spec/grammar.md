@@ -36,8 +36,8 @@ Reserved keywords cannot be used as identifiers:
 
 ```
 and  as  assert  break  continue  else  enum  extern  false  fn  for  if  impl  in  let
-match  mut  not  or  pub  ref  return  sample  self  Self  struct  trait  true  type  unsafe
-use  while
+loop  match  mut  not  or  pub  ref  return  sample  self  Self  struct  trait  true  type
+unsafe  use  while
 ```
 
 Contextual keywords are keywords only in the positions listed. Everywhere else they are
@@ -49,13 +49,13 @@ ordinary identifiers, so `let adj = build_graph(edges)` is valid.
 | `rev`   | it is directly followed by `fn` or `circuit`                |
 | `circuit` | it is directly followed by `fn` (see [execution.md](execution.md) §4) |
 | `test`  | it starts an item and is directly followed by `fn` or `(fail…)` before `fn` ([testing.md](testing.md)) |
-| `adj`   | it is followed by a call (`adj s(q)`, `adj q.s()`)          |
-| `ctrl`  | it starts a statement and is followed by a place and, eventually, `{` |
+| `adj`   | it is followed by a call (`adj s(q)`, `adj q.s()`) or directly followed by `{` (`adj { … }`) |
+| `ctrl`  | it starts a statement and is followed by a place (optionally preceded by `!`) and, eventually, `{` |
 | `with`  | it starts a statement and is directly followed by `{`       |
 | `do`    | it directly follows the closing `}` of a `with` block       |
 | `within` | it directly follows an expectation value (see below)       |
 | `pkg`, `super` | they start a path and are followed by `::` ([modules.md](modules.md)) |
-| `const` | it starts a generic parameter, after `<` or `,` ([types.md](types.md) §6) |
+| `const` | it starts a top-level constant (`const N: Int = 4`) or a generic size parameter (`const N: Int`) |
 | `where` | it follows a signature, before its body or `{`          |
 
 ### Literals
@@ -131,15 +131,15 @@ type-checked, each format spec is checked against its value's type
 ### Operators and punctuation
 
 ```
-+  -  *  /  %  &  |  ^  ~  <<  >>
++  -  *  /  %  &  |  ^  ~  <<  >>  !
 == != <  <=  >  >=  and  or  not
 =  += -= *= /= %= &= |= ^= <<= >>=
-.  ,  ;  :  ::  ->  =>  ..  (  )  [  ]  {  }
+.  ,  ;  :  ::  ->  =>  ..  ..=  ?  (  )  [  ]  {  }
 ```
 
 `and`, `or` and `not` are logical operators on `Bool` (`and`/`or` short-circuit). `&`, `|`,
-`^` and `~` are bitwise operators on `Int` and `Bit`. `!` is not an operator; it is reserved
-(see Open questions).
+`^` and `~` are bitwise operators on `Int` and `Bit`. `!` negates a quantum control in
+`ctrl !a { … }`.
 
 ### Line breaks
 
@@ -179,10 +179,11 @@ Terminals are quoted. `sep` is a line break (as defined above), `;` or `,` where
 
 ```ebnf
 program     = { item } ;
-item        = [ vis ] ( struct_def | enum_def | type_alias | fn_def | trait_def | extern_def )
+item        = [ vis ] ( struct_def | enum_def | type_alias | const_def | fn_def | trait_def | extern_def )
             | impl_def | use_decl ;                     (* vis, use_decl: modules.md §9 *)
 
 type_alias  = "type" IDENT "=" type ;
+const_def   = "const" IDENT ":" type "=" expr ;
 
 generics    = "<" generic { "," generic } [ "," ] ">" ;
 generic     = IDENT [ ":" bounds ] [ "=" type ]         (* a type parameter; `= type` on traits *)
@@ -210,7 +211,10 @@ trait_def   = "trait" IDENT [ generics ] "{" { trait_item sep } "}" ;
 trait_item  = fn_sig | fn_def | "type" IDENT [ ":" bounds ] ;
 fn_sig      = [ "test" [ "(" "fail" [ "=" STRING ] ")" ] ]
               [ "unsafe" ] [ "rev" ] [ "circuit" ] "fn" IDENT [ generics ]
-              "(" [ params ] ")" [ "->" type ] [ where_clause ] ;
+              "(" [ params ] ")" [ "->" type ] [ where_clause ]
+              [ rev_clauses ] ;
+rev_clauses = rev_clause { "," rev_clause } ;
+rev_clause  = ( "adj" | "ctrl" ) "=" path ;
 impl_def    = "impl" [ generics ] bound "for" type [ where_clause ] "{" { impl_item sep } "}" ;
 impl_item   = fn_def | "type" IDENT "=" type ;
 extern_def  = "extern" fn_sig                                    (* host function *)
@@ -247,6 +251,7 @@ type        = path [ "<" type_arg { "," type_arg } [ "," ] ">" ] [ borrow_list ]
                                                   (* Int, Qubit, Distribution<T>, Window[r] *)
             | "ref" [ borrow_list ] type          (* shared reference, e.g. `ref[a, b] String` *)
             | "mut" [ borrow_list ] type          (* exclusive reference, e.g. `mut[self.state] Qubit` *)
+            | "impl" bounds                       (* anonymous bounded generic parameter: `impl Fn(Int) -> Int` *)
             | "(" ")"                             (* unit *)
             | "(" type "," [ type { "," type } [ "," ] ] ")"   (* tuple *)
             | "[" type ";" size "]" ;             (* array of fixed length *)
@@ -264,11 +269,12 @@ block       = "{" { stmt ( sep | ";" ) } [ expr ] "}" ;
 stmt        = "let" [ "mut" ] pattern [ ":" type ] "=" expr
             | place assign_op expr
             | "return" [ expr ]
-            | "break" | "continue"
+            | "break" [ expr ] | "continue"
             | "assert" expr [ "," expr ]
             | expr ;
 
-pattern     = IDENT | "_"
+pattern     = single_pat { "|" single_pat } ;
+single_pat  = IDENT | "_"
             | "(" pattern { "," pattern } [ "," ] ")"      (* a tuple *)
             | "[" pattern { "," pattern } [ "," ] "]"      (* an array, one pattern per element *)
             | path [ "(" pattern { "," pattern } [ "," ] ")"                 (* a variant *)
@@ -293,15 +299,20 @@ used (see [ownership.md](ownership.md) §2).
 
 ```ebnf
 if_expr     = "if" expr_no_struct block [ "else" ( block | if_expr ) ] ;
-for_expr    = "for" IDENT "in" expr_no_struct ".." expr_no_struct block ;
+for_expr    = "for" IDENT "in" expr_no_struct [ ( ".." | "..=" ) expr_no_struct ] block ;
 while_expr  = "while" expr_no_struct block ;
+loop_expr   = "loop" block ;
 sample_expr = "sample" expr_no_struct block ;
 match_expr  = "match" expr_no_struct "{" { arm ( "," | sep ) } "}" ;
-arm         = pattern "=>" expr ;
+arm         = pattern [ "if" expr ] "=>" expr ;
 
-ctrl_stmt   = "ctrl" place { "," place } block ;
+ctrl_stmt   = "ctrl" ctrl_item { "," ctrl_item } block ;
+ctrl_item   = [ "!" ] place ;
 with_stmt   = "with" block "do" block ;
 unsafe_block = "unsafe" block ;
+closure_expr = [ "mv" ] ( "||" | "|" [ closure_param { "," closure_param } [ "," ] ] "|" )
+               [ "->" type ] expr ;
+closure_param = IDENT [ ":" type ] ;
 ```
 
 `expr_no_struct` is an expression that cannot be a struct literal at its top level, so that
@@ -309,9 +320,12 @@ unsafe_block = "unsafe" block ;
 
 - `if` takes a classical condition (`Bool` or `Bit`) and branches at runtime.
 - `ctrl` takes qubits (or pure quantum values, whose qubits all act as controls) and applies
-  its body under quantum control. Using a qubit as an `if`
-  condition, or a classical value as a `ctrl` control, is a type error.
-- `for i in a..b` iterates over the half-open integer range.
+  its body under quantum control. Prefixing a control with `!` (`ctrl !a { … }`) negates it,
+  controlling on \|0⟩ instead of \|1⟩ (and for a register or pure quantum value, on every qubit
+  in it being \|0⟩). Positive and negative controls can be mixed (`ctrl !a, b { c.x() }`).
+  Using a qubit as an `if` condition, or a classical value as a `ctrl` control, is a type error.
+- `for i in a..b` iterates over the half-open integer range `[a, b)`, and `for i in a..=b`
+  iterates over the inclusive integer range `[a, b]`.
 - `assert cond` checks a `Bool` condition at runtime and stops the program if it is false.
   The compiler also uses it as a known fact (see [ownership.md](ownership.md) §10).
 - `sample n { … }` runs its block `n` times, each run separate from the others and from the
@@ -341,9 +355,9 @@ not_expr    = "not" not_expr | binary ;
 binary      = unary { BINOP unary } ;              (* precedence below *)
 unary       = { "-" | "~" } postfix
             | ( "mv" | "ref" | "mut" ) place { method_call }
-            | "adj" postfix                         (* must end in a single call *)
+            | "adj" ( postfix | block )               (* call or reversible block *)
             | BRA unary ;                           (* measurement test *)
-postfix     = primary { "." IDENT | "." INT | "[" expr "]" | method_call | "(" args ")" } ;
+postfix     = primary { "." IDENT | "." INT | "[" expr "]" | method_call | "(" args ")" | "?" } ;
 method_call = "." IDENT "(" args ")" ;
 args        = [ expr { "," expr } [ "," ] ] ;
 
@@ -475,7 +489,7 @@ Highest first. Binary operators are left-associative; comparisons cannot be chai
 
 | Level | Operators                                        |
 | ----- | ------------------------------------------------ |
-| 1     | `.` field and method, `[]` index, `()` call, `::` path |
+| 1     | `.` field and method, `[]` index, `()` call, `?` try, `::` path |
 | 2     | unary `-` `~`, `mv`, `ref`, `mut`, `adj`, bra test |
 | 3     | `*` `/` `%`                                      |
 | 4     | `+` `-`                                          |
@@ -554,9 +568,4 @@ fn main() {
 
 ## 4. Open questions
 
-- **Negative controls.** `ctrl !a { … }` or `ctrl not a { … }` (control on \|0⟩). `!` is
-  reserved for this or similar.
-- **`adj` on blocks.** `adj { … }` could invert a whole block; currently `adj` applies to
-  single calls.
-- **Closures.** If added, the `|x| …` form can coexist with kets, because a ket contains
-  only `0 1 + -`, `(+i)`/`(-i)` or `{…}` and ends in `>`.
+(None currently open — closures (`|x| …`, `mv |x| …`) are specified above and in [types.md](types.md) §6.)

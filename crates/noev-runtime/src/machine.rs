@@ -826,6 +826,11 @@ impl Machine<'_> {
                 let value = self.measurement(qubit)?;
                 self.store(dest, value)
             }
+            Stmt::MeasureReset { dest, qubit } => {
+                let qubit = self.qubit(qubit)?;
+                let value = self.measurement_reset(qubit)?;
+                self.store(dest, value)
+            }
             Stmt::Reset(place) => {
                 let qubit = self.qubit(place)?;
                 if unsafe { cabi::noev_rt_qubit_reset(&mut self.rt, NoevQubit(qubit)) } {
@@ -838,14 +843,38 @@ impl Machine<'_> {
                 let qubit = self.qubit(place)?;
                 self.release_qubit(qubit)
             }
-            Stmt::CtrlPush(places) => {
+            Stmt::CtrlPush { controls, negated } => {
                 let mut qubits = Vec::new();
-                for place in places {
+                for place in controls {
                     self.load(place)?.qubits(&mut qubits);
                 }
                 let handles: Vec<NoevQubit> = qubits.into_iter().map(NoevQubit).collect();
-                unsafe { cabi::noev_rt_ctrl_push(&mut self.rt, handles.as_ptr(), handles.len()) };
-                Ok(())
+                if negated.is_empty() {
+                    unsafe {
+                        cabi::noev_rt_ctrl_push(&mut self.rt, handles.as_ptr(), handles.len())
+                    };
+                    Ok(())
+                } else {
+                    let mut neg_qubits = Vec::new();
+                    for place in negated {
+                        self.load(place)?.qubits(&mut neg_qubits);
+                    }
+                    let neg_handles: Vec<NoevQubit> =
+                        neg_qubits.into_iter().map(NoevQubit).collect();
+                    if unsafe {
+                        cabi::noev_rt_ctrl_push_neg(
+                            &mut self.rt,
+                            handles.as_ptr(),
+                            handles.len(),
+                            neg_handles.as_ptr(),
+                            neg_handles.len(),
+                        )
+                    } {
+                        Ok(())
+                    } else {
+                        Err(self.rt.take_error())
+                    }
+                }
             }
             Stmt::CtrlPop => {
                 unsafe { cabi::noev_rt_ctrl_pop(&mut self.rt) };
@@ -861,6 +890,17 @@ impl Machine<'_> {
             }
             Stmt::WithEnd => {
                 if unsafe { cabi::noev_rt_with_end(&mut self.rt) } {
+                    Ok(())
+                } else {
+                    Err(self.rt.take_error())
+                }
+            }
+            Stmt::AdjStart => {
+                unsafe { cabi::noev_rt_adj_start(&mut self.rt) };
+                Ok(())
+            }
+            Stmt::AdjEnd => {
+                if unsafe { cabi::noev_rt_adj_end(&mut self.rt) } {
                     Ok(())
                 } else {
                     Err(self.rt.take_error())
@@ -1320,6 +1360,18 @@ impl Machine<'_> {
             Ok(Value::Bit(res.as_bit()))
         }
     }
+
+    fn measurement_reset(&mut self, qubit: usize) -> Result<Value> {
+        let mut res = NoevResult(0);
+        if !unsafe { cabi::noev_qis_mz_reset(&mut self.rt, NoevQubit(qubit), &mut res) } {
+            return Err(self.rt.take_error());
+        }
+        if cabi::noev_rt_result_is_clbit(res) {
+            Ok(Value::Clbit(cabi::noev_rt_result_clbit_index(res)))
+        } else {
+            Ok(Value::Bit(res.as_bit()))
+        }
+    }
 }
 
 /// A one-qubit gate on `qubit`, with no parameters or controls.
@@ -1451,6 +1503,46 @@ impl Machine<'_> {
                         Value::Float(dist.count(&key(self, 1)?) as f64 / dist.shots as f64)
                     }
                     DistMethod::MostLikely => dist.outcomes[0].value.clone(),
+                    DistMethod::Len => Value::Int(Int::from(dist.outcomes.len() as i64)),
+                    DistMethod::Outcomes => {
+                        let pairs: Vec<Value> = dist
+                            .outcomes
+                            .iter()
+                            .map(|o| {
+                                Value::Aggregate(vec![
+                                    o.value.clone(),
+                                    Value::Int(Int::from(o.count as i64)),
+                                ])
+                            })
+                            .collect();
+                        Value::Vec(std::rc::Rc::new(std::cell::RefCell::new(pairs)))
+                    }
+                    DistMethod::Combine => {
+                        let Value::Distribution(other) = self.operand(&ops[1])? else {
+                            return Err(RuntimeError::new("expected a distribution"));
+                        };
+                        if other.not_run {
+                            return Err(RuntimeError::unknown(
+                                "the program uses the results of a `sample`",
+                            ));
+                        }
+                        let mut merged = dist.outcomes.clone();
+                        for o in &other.outcomes {
+                            if let Some(existing) = merged.iter_mut().find(|e| e.key == o.key) {
+                                existing.count += o.count;
+                            } else {
+                                merged.push(o.clone());
+                            }
+                        }
+                        merged
+                            .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+                        Value::Distribution(std::rc::Rc::new(crate::value::Distribution {
+                            shots: dist.shots + other.shots,
+                            outcomes: merged,
+                            not_run: false,
+                            from_circuit: dist.from_circuit && other.from_circuit,
+                        }))
+                    }
                 }
             }
             Rvalue::Format(parts) => {

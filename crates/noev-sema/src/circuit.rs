@@ -67,6 +67,9 @@ pub struct CircuitInfo {
     /// Where it reads amplitudes (itself or through a call): only a simulator running gate
     /// by gate can show them, so such runs are not sampled from one simulation either.
     pub inspects: Option<Span>,
+    /// True when `not_circuit` was set solely due to calling an un-monomorphised trait
+    /// function whose concrete `impl` may still compile as a circuit after monomorphisation.
+    pub unknown_trait: bool,
 }
 
 impl CircuitInfo {
@@ -574,6 +577,7 @@ fn is_quantum_op(ast: &Ast, typed: &Typed, quantum: &[bool], e: ExprId) -> bool 
             Some(Callee::Builtin(
                 Builtin::Gate(_)
                 | Builtin::Measure
+                | Builtin::MeasureReset
                 | Builtin::MeasureIn
                 | Builtin::Reset
                 | Builtin::Discard
@@ -624,7 +628,9 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                     out.push(Node::Expr(m));
                 }
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => out.push(Node::Expr(e)),
+            StmtKind::Return(Some(e))
+            | StmtKind::Break(Some(e))
+            | StmtKind::Expr { expr: e, .. } => out.push(Node::Expr(e)),
             _ => {}
         },
         Node::Expr(e) => {
@@ -664,7 +670,8 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                     push(rhs);
                 }
                 ExprKind::Own { place, .. } => push(place),
-                ExprKind::Adj(call) => push(call),
+                ExprKind::Adj(call) | ExprKind::Try(call) => push(call),
+                ExprKind::Closure { body, .. } => push(body),
                 ExprKind::BraTest { operand, parts, .. } => {
                     crate::ownership::label_values(ast, parts).for_each(&mut push);
                     push(operand);
@@ -710,19 +717,30 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                     out.push(Node::Expr(cond));
                     out.push(Node::Block(body));
                 }
+                ExprKind::Loop(body) => {
+                    out.push(Node::Block(body));
+                }
                 ExprKind::Match { scrutinee, arms } => {
                     out.push(Node::Expr(scrutinee));
-                    out.extend(ast.list(arms).iter().map(|a| Node::Expr(a.body)));
+                    for a in ast.list(arms) {
+                        if let Some(g) = a.guard {
+                            out.push(Node::Expr(g));
+                        }
+                        out.push(Node::Expr(a.body));
+                    }
                 }
                 ExprKind::For {
                     start, end, body, ..
                 } => {
                     out.extend([Node::Expr(start), Node::Expr(end), Node::Block(body)]);
                 }
+                ExprKind::ForEach { iter, body, .. } => {
+                    out.extend([Node::Expr(iter), Node::Block(body)]);
+                }
                 ExprKind::Ctrl { controls, body } => {
                     ast.list(controls)
                         .iter()
-                        .for_each(|&c| out.push(Node::Expr(c)));
+                        .for_each(|&c| out.push(Node::Expr(c.expr)));
                     out.push(Node::Block(body));
                 }
                 ExprKind::With { with, body } => out.extend([Node::Block(with), Node::Block(body)]),
@@ -849,10 +867,17 @@ impl<'a> Walker<'a> {
                     ExprKind::While { cond, body }
                     | ExprKind::For {
                         body, start: cond, ..
+                    }
+                    | ExprKind::ForEach {
+                        body, iter: cond, ..
                     } => {
                         let loops = self.contains_quantum(Node::Block(body));
                         self.mark_block(body, later || loops);
                         stack.push(Node::Expr(cond));
+                    }
+                    ExprKind::Loop(body) => {
+                        let loops = self.contains_quantum(Node::Block(body));
+                        self.mark_block(body, later || loops);
                     }
                     ExprKind::With { with, body } => {
                         let uncomputes = self.contains_quantum(Node::Block(with));
@@ -935,7 +960,7 @@ impl<'a> Walker<'a> {
             children(ast, node, &mut stack);
             match node {
                 Node::Stmt(s) => match ast.stmt(s).kind {
-                    StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => {
+                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => {
                         return Err((ast.stmt(s).span, says("leaves it early")));
                     }
                     StmtKind::Assign { place, .. } => {
@@ -1086,7 +1111,10 @@ impl<'a> Walker<'a> {
                     self.violate(span, "used in `assert`");
                 }
             }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            StmtKind::Break(Some(value)) => {
+                let _ = self.expr(value, before);
+            }
         }
     }
 
@@ -1098,7 +1126,7 @@ impl<'a> Walker<'a> {
                 }
             }
             PatKind::Wildcard => {}
-            PatKind::Tuple(pats) | PatKind::Array(pats) => {
+            PatKind::Tuple(pats) | PatKind::Array(pats) | PatKind::Or(pats) => {
                 for &p in self.cx.ast.list(pats) {
                     self.taint_pattern(p, tainted);
                 }
@@ -1260,6 +1288,17 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.call(id, before),
             ExprKind::Adj(call) => self.expr(call, before),
+            ExprKind::Try(inner) => {
+                let tainted = self.expr(inner, before);
+                if tainted && before {
+                    self.unsupported(
+                        expr.span,
+                        "an early return with `?` depends on a measurement".into(),
+                    );
+                }
+                tainted
+            }
+            ExprKind::Closure { .. } => false,
             // A separate run: its results are known before this run continues.
             ExprKind::Sample { shots, .. } => {
                 if self.expr(shots, before) && before {
@@ -1339,7 +1378,19 @@ impl<'a> Walker<'a> {
                 let mut tainted = condition;
                 for arm in ast.list(arms) {
                     self.taint_pattern(arm.pat, condition);
+                    let mut guard_tainted = false;
+                    if let Some(g) = arm.guard {
+                        guard_tainted = self.expr(g, before);
+                        if guard_tainted && before {
+                            self.info.feedback = true;
+                            let result =
+                                self.recordable_control(id, g, &[Node::Expr(arm.body)], false);
+                            self.control(id, result);
+                        }
+                    }
+                    self.control += u32::from(guard_tainted);
                     tainted |= self.expr(arm.body, before);
+                    self.control -= u32::from(guard_tainted);
                 }
                 self.control -= u32::from(condition);
                 tainted
@@ -1360,6 +1411,12 @@ impl<'a> Walker<'a> {
                 }
                 false
             }
+            ExprKind::Loop(body) => {
+                for _ in 0..2 {
+                    self.block(body);
+                }
+                false
+            }
             ExprKind::For {
                 start, end, body, ..
             } => {
@@ -1371,9 +1428,18 @@ impl<'a> Walker<'a> {
                 }
                 false
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                if self.expr(iter, before) && before {
+                    self.violate(expr.span, "used as a loop iterable");
+                }
+                for _ in 0..2 {
+                    self.block(body);
+                }
+                false
+            }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
-                    self.expr(c, before);
+                    self.expr(c.expr, before);
                 }
                 self.block(body);
                 false
@@ -1444,7 +1510,7 @@ impl<'a> Walker<'a> {
         }
         let any = tainted_args.iter().any(|&(_, t)| t);
         match callee {
-            Some(Callee::Builtin(Builtin::Measure)) => true,
+            Some(Callee::Builtin(Builtin::Measure | Builtin::MeasureReset)) => true,
             // Only a simulator running gate by gate can show its state (`inspects`).
             Some(Callee::Builtin(Builtin::Amplitudes)) => false,
             // The basis decides the gates, as an angle does.
@@ -1492,11 +1558,22 @@ impl<'a> Walker<'a> {
                 }
                 any
             }
+            Some(Callee::CallFn { .. }) => {
+                if let Some(&(arg, _)) = tainted_args.iter().find(|&&(_, t)| t)
+                    && before
+                {
+                    self.violate(ast.expr(arg).span, "passed to a closure");
+                }
+                any
+            }
             Some(Callee::Fn(f)) if unknown_body(typed, f) => {
                 let name = ast.name(ast.function(f).name);
                 let why = format!(
                     "it calls `{name}`, a trait's function not declared `rev fn` whose `impl`s are not known here, so it may measure"
                 );
+                if self.info.not_circuit.is_none() {
+                    self.info.unknown_trait = true;
+                }
                 self.not_circuit(ast.expr(id).span, why);
                 any
             }
@@ -1514,6 +1591,9 @@ impl<'a> Walker<'a> {
                 // What happens inside the call is part of this run.
                 let inner = given.unwrap_or(&self.cx.fns[f.index()]);
                 if let Some((span, why)) = &inner.not_circuit {
+                    if self.info.not_circuit.is_none() && inner.unknown_trait {
+                        self.info.unknown_trait = true;
+                    }
                     // Name the function where it happens, once.
                     let why = if why.starts_with("in `") {
                         why.clone()

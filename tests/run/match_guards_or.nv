@@ -1,0 +1,62 @@
+// Match guards (`pat if cond => body`) and or-patterns (`A | B`), including bindings and qubits.
+
+enum Pair {
+    Left(Int)
+    Right(Int)
+    Both(Int, Int)
+}
+
+enum QChoice {
+    A(Qubit)
+    B(Qubit)
+}
+
+fn classify(n: Int) -> String {
+    match n {
+        0 | 1 => "bit",
+        x if x < 0 => "neg",
+        x if x % 2 == 0 => "even",
+        _ => "odd",
+    }
+}
+
+fn basis_plane(b: Basis) -> String {
+    match b {
+        Basis::X | Basis::Y => "equator",
+        Basis::Z => "pole",
+    }
+}
+
+fn extract_pair(p: Pair) -> Int {
+    match p {
+        Pair::Left(x) | Pair::Right(x) => x,
+        Pair::Both(a, b) if a > b => a,
+        Pair::Both(_, b) => b,
+    }
+}
+
+fn measure_choice(c: QChoice) -> Bit {
+    match mv c {
+        QChoice::A(q) | QChoice::B(q) => mv q.measure(),
+    }
+}
+
+fn main() {
+    print("{classify(0)} {classify(1)} {classify(-3)} {classify(4)} {classify(7)}")
+    print("{basis_plane(Basis::X)} {basis_plane(Basis::Y)} {basis_plane(Basis::Z)}")
+    print("{extract_pair(Pair::Left(10))} {extract_pair(Pair::Right(20))} {extract_pair(Pair::Both(9, 4))} {extract_pair(Pair::Both(2, 8))}")
+    print("q={measure_choice(QChoice::A(|1>))}{measure_choice(QChoice::B(|0>))}")
+
+    // Guard with linear scrutinee: falls through to second arm when guard is false.
+    let opt = Some(|1>)
+    let flag = false
+    let res = match mv opt {
+        Some(q) if flag => {
+            q.x()
+            mv q.measure()
+        }
+        Some(q) => mv q.measure(),
+        None => 0,
+    }
+    print("guard_q={res}")
+}

@@ -371,8 +371,9 @@ recompute it and replay the quantum operations in reverse.
 adj q.measure()         // error[N014]: only reversible functions can be inverted
 ```
 
-`adj f(args)` runs `f` backwards: its operations in reverse order, each inverted. Loops run
-in reverse.
+`adj f(args)` runs `f` backwards: its operations in reverse order, each inverted. `adj { … }`
+inverts an entire reversible block the same way: its body is a reversible context (N013), and
+its operations execute in reverse order, each inverted. Loops run in reverse.
 
 ## 8. Quantum control
 
@@ -549,10 +550,17 @@ fn h<const N: Int>(r: [Qubit; N]) {
 }
 ```
 
-### Later
+### `while`-condition facts and array splitting
 
-`split`-style functions for unusual patterns, and facts from more sources (such as `while`
-conditions), can be added later without breaking anything.
+- **Loop conditions:** Facts established by a `while` condition (such as `while 0 <= i and i < N`)
+  hold at the start of every iteration of its body, just as `if` conditions do, until a variable
+  they mention is reassigned. Facts from before a `while` or `loop` that mention a variable
+  mutated in the loop body are dropped inside the loop.
+- **Splitting and concatenating arrays:** The prelude functions `split::<K>(a)` (splitting
+  `[T; N]` into `([T; K], [T; N - K])`, with `N - K ≥ 0` checked by N024) and `concat(a, b)`
+  / `a.concat(b)` (joining `[T; N]` and `[T; M]` into `[T; N + M]`) rearrange fixed-size
+  arrays—including `[Qubit; N]`—without runtime overhead, enabling disjoint work on halves
+  of a register.
 
 ## 11. Unsafe
 
@@ -571,11 +579,28 @@ memory sense. What it risks is a wrong quantum computation.
 | ---------------------------- | --------------------------------- |
 | `q.release()`                | `q` is in \|0⟩, so it can be released without a reset |
 | Calling an `unsafe fn`       | Whatever that function documents  |
+| `unsafe rev fn` (with optional `adj = inv`, `ctrl = cfn`) | The net operation is unitary/reversible and `inv` / `cfn` implement its adjoint / single-control variant |
 | Calling C functions and inline OpenQASM ([interop.md](interop.md)) | They behave as declared |
 
-Reserved for future versions: user-declared reversible functions with hand-written inverse
-and controlled versions (such as measurement-based uncomputation), and explicit physical
-qubit selection.
+An `unsafe rev fn` vouches that its body implements a logically reversible unitary (for
+example, measurement-based uncomputation or inline OpenQASM), so N013 does not reject
+irreversible operations inside its body while callers still require `unsafe` (N019) and may
+use it inside reversible contexts (`rev fn`, `adj`, `with`/`do`). It may optionally specify
+custom adjoint and single-control implementations after the signature:
+
+```noev
+fn my_u_adj(q: mut Qubit) { adj q.s() }
+fn my_u_ctrl(c: ref Qubit, q: mut Qubit) { ctrl c { q.s() } }
+
+unsafe rev fn my_u(q: mut Qubit) adj = my_u_adj, ctrl = my_u_ctrl {
+    q.s()
+}
+```
+
+When `adj my_u(q)` is called, the compiler invokes `my_u_adj(q)` directly instead of
+mechanically reversing `my_u`'s gates; when `my_u(q)` is called under a single positive
+control `ctrl c { unsafe { my_u(q) } }`, it invokes `my_u_ctrl(ref c, q)`. Explicit
+physical qubit selection remains reserved for target-specific hardware backends.
 
 `release` exists because a reset costs time and adds errors on hardware. Once the compiler
 can prove a qubit is back in \|0⟩ (§9), it releases it without being asked; `release` covers
@@ -704,10 +729,12 @@ fn spare_is_set(spare: ref Option<Qubit>) -> Bool {
 A `match` is not allowed to leave any variant out ([grammar.md](grammar.md) §2), so a
 linear value's every case is handled, and its qubits consumed, on every path.
 
-## 14. Open questions
-
-- **Guards** (`Some(q) if …`) and **or-patterns** (`A | B`): later. `|` in patterns needs care
-  next to ket literals.
+- **Or-patterns (`A | B`)** match if any alternative fits; every alternative must bind the
+  same names with the same types.
+- **Match guards (`pat if cond => body`)** run `cond` (a `Bool` or `Bit`) when `pat` matches;
+  if `cond` is false, matching continues with the next arm. Guards may not move linear values
+  (since a failing guard leaves the scrutinee for later arms), and guarded arms do not count
+  toward exhaustiveness.
 
 ## 15. Error code index
 

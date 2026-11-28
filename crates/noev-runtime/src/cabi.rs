@@ -201,12 +201,20 @@ pub type NoevRunFn = extern "C" fn(rt: *mut NoevRuntime, env: *mut c_void) -> bo
 pub type NoevShotCallback =
     extern "C" fn(rt: *mut NoevRuntime, count: usize, env: *mut c_void) -> bool;
 
+/// One active `ctrl` block on the control stack.
+struct ControlFrame {
+    /// Length of `NoevRuntime::controls` before this block pushed its controls.
+    mark: usize,
+    /// Negated control qubits (`!q`) flipped with uncontrolled `X` on entry and exit.
+    negated: Vec<usize>,
+}
+
 /// Recorded operations, ancillas and saved outer controls for one `with`/`do` block.
 struct WithFrame {
     ops: Vec<Op>,
     allocs: Vec<usize>,
     controls: Vec<usize>,
-    control_marks: Vec<usize>,
+    control_frames: Vec<ControlFrame>,
 }
 
 /// Either an owned backend (created via C ABI constructors) or a borrowed backend whose
@@ -244,7 +252,7 @@ pub struct NoevRuntime {
     backend: BackendRef,
     free: Vec<usize>,
     controls: Vec<usize>,
-    control_marks: Vec<usize>,
+    control_frames: Vec<ControlFrame>,
     recording: Vec<Vec<Op>>,
     adj_releases: Vec<Vec<usize>>,
     with_active: Vec<WithFrame>,
@@ -303,7 +311,7 @@ impl NoevRuntime {
             session,
             free: Vec::new(),
             controls: Vec::new(),
-            control_marks: Vec::new(),
+            control_frames: Vec::new(),
             recording: Vec::new(),
             adj_releases: Vec::new(),
             with_active: Vec::new(),
@@ -632,6 +640,18 @@ impl NoevRuntime {
     }
 
     fn measure_inner(&mut self, qubit: usize) -> Result<NoevResult, RuntimeError> {
+        self.measure_with_mode(qubit, true)
+    }
+
+    fn measure_reset_inner(&mut self, qubit: usize) -> Result<NoevResult, RuntimeError> {
+        self.measure_with_mode(qubit, false)
+    }
+
+    fn measure_with_mode(
+        &mut self,
+        qubit: usize,
+        consume: bool,
+    ) -> Result<NoevResult, RuntimeError> {
         self.measured = true;
         match &mut self.mode {
             Mode::Simulate => {}
@@ -642,7 +662,11 @@ impl NoevRuntime {
                     .instructions
                     .push(Instruction::Measure { qubit, clbit });
                 circuit.clbits += 1;
-                recording.free.push((qubit, true));
+                if consume {
+                    recording.free.push((qubit, true));
+                } else {
+                    circuit.instructions.push(Instruction::Reset(qubit));
+                }
                 return Ok(NoevResult::clbit(clbit));
             }
         }
@@ -659,7 +683,9 @@ impl NoevRuntime {
                 })
                 .map_err(backend_error)?;
         }
-        self.free.push(qubit);
+        if consume {
+            self.free.push(qubit);
+        }
         Ok(NoevResult::bit(bit))
     }
 
@@ -760,7 +786,7 @@ impl NoevRuntime {
             .pop()
             .ok_or_else(|| RuntimeError::new("`with` end without matching `do`"))?;
         let controls = std::mem::take(&mut self.controls);
-        let control_marks = std::mem::take(&mut self.control_marks);
+        let control_frames = std::mem::take(&mut self.control_frames);
         let result = (|| -> Result<(), RuntimeError> {
             for mut op in frame.ops.into_iter().rev() {
                 op.adjoint = !op.adjoint;
@@ -769,7 +795,7 @@ impl NoevRuntime {
             Ok(())
         })();
         self.controls = controls;
-        self.control_marks = control_marks;
+        self.control_frames = control_frames;
         result?;
         for qubit in frame.allocs.into_iter().rev() {
             self.release_inner(qubit)?;
@@ -1244,17 +1270,55 @@ pub unsafe extern "C" fn noev_rt_ctrl_push(
     controls: *const NoevQubit,
     len: usize,
 ) {
+    unsafe { noev_rt_ctrl_push_neg(rt, controls, len, std::ptr::null(), 0) };
+}
+
+/// Pushes `len` control qubits onto the active `ctrl` stack, flipping the `neg_len` negated
+/// control qubits (`!q`) with an uncontrolled `X` on entry (and flipping them back on pop).
+///
+/// # Safety
+/// `rt` must be valid; `controls` must point to `len` readable [`NoevQubit`]s when `len > 0`,
+/// and `negated` must point to `neg_len` readable [`NoevQubit`]s when `neg_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn noev_rt_ctrl_push_neg(
+    rt: *mut NoevRuntime,
+    controls: *const NoevQubit,
+    len: usize,
+    negated: *const NoevQubit,
+    neg_len: usize,
+) -> bool {
     let Some(rt_ref) = (unsafe { rt_mut(rt) }) else {
-        return;
+        return false;
     };
-    rt_ref.control_marks.push(rt_ref.controls.len());
+    let mut neg_qubits = Vec::new();
+    if !negated.is_null() && neg_len > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(negated, neg_len) };
+        neg_qubits.extend(slice.iter().map(|q| q.0));
+        for &q in &neg_qubits {
+            let op = Op {
+                gate: Gate::X,
+                adjoint: false,
+                params: Vec::new(),
+                controls: Vec::new(),
+                targets: vec![q],
+            };
+            if let Err(err) = rt_ref.emit_op(op) {
+                return rt_ref.fail(err);
+            }
+        }
+    }
+    rt_ref.control_frames.push(ControlFrame {
+        mark: rt_ref.controls.len(),
+        negated: neg_qubits,
+    });
     if !controls.is_null() && len > 0 {
         let slice = unsafe { std::slice::from_raw_parts(controls, len) };
         rt_ref.controls.extend(slice.iter().map(|q| q.0));
     }
+    true
 }
 
-/// Pops the most recent `ctrl` block's controls.
+/// Pops the most recent `ctrl` block's controls (and un-flips any negated controls).
 ///
 /// # Safety
 /// `rt` must be a valid [`NoevRuntime`] pointer.
@@ -1263,8 +1327,21 @@ pub unsafe extern "C" fn noev_rt_ctrl_pop(rt: *mut NoevRuntime) {
     let Some(rt_ref) = (unsafe { rt_mut(rt) }) else {
         return;
     };
-    let mark = rt_ref.control_marks.pop().unwrap_or(0);
-    rt_ref.controls.truncate(mark);
+    if let Some(frame) = rt_ref.control_frames.pop() {
+        rt_ref.controls.truncate(frame.mark);
+        for q in frame.negated.into_iter().rev() {
+            let op = Op {
+                gate: Gate::X,
+                adjoint: false,
+                params: Vec::new(),
+                controls: Vec::new(),
+                targets: vec![q],
+            };
+            if let Err(err) = rt_ref.emit_op(op) {
+                rt_ref.last_error = Some(err);
+            }
+        }
+    }
 }
 
 /// Returns the current control mark depth, for restoring on early `return` from `ctrl`.
@@ -1273,7 +1350,7 @@ pub unsafe extern "C" fn noev_rt_ctrl_pop(rt: *mut NoevRuntime) {
 /// `rt` must be null or valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn noev_rt_ctrl_depth(rt: *const NoevRuntime) -> usize {
-    unsafe { rt_ref(rt) }.map_or(0, |rt| rt.control_marks.len())
+    unsafe { rt_ref(rt) }.map_or(0, |rt| rt.control_frames.len())
 }
 
 /// Restores the control stack to a previous `depth` returned by [`noev_rt_ctrl_depth`].
@@ -1285,9 +1362,22 @@ pub unsafe extern "C" fn noev_rt_ctrl_restore(rt: *mut NoevRuntime, depth: usize
     let Some(rt_ref) = (unsafe { rt_mut(rt) }) else {
         return;
     };
-    while rt_ref.control_marks.len() > depth {
-        let mark = rt_ref.control_marks.pop().unwrap_or(0);
-        rt_ref.controls.truncate(mark);
+    while rt_ref.control_frames.len() > depth {
+        if let Some(frame) = rt_ref.control_frames.pop() {
+            rt_ref.controls.truncate(frame.mark);
+            for q in frame.negated.into_iter().rev() {
+                let op = Op {
+                    gate: Gate::X,
+                    adjoint: false,
+                    params: Vec::new(),
+                    controls: Vec::new(),
+                    targets: vec![q],
+                };
+                if let Err(err) = rt_ref.emit_op(op) {
+                    rt_ref.last_error = Some(err);
+                }
+            }
+        }
     }
 }
 
@@ -1338,12 +1428,12 @@ pub unsafe extern "C" fn noev_rt_with_start(rt: *mut NoevRuntime) {
         return;
     };
     let controls = std::mem::take(&mut rt_ref.controls);
-    let control_marks = std::mem::take(&mut rt_ref.control_marks);
+    let control_frames = std::mem::take(&mut rt_ref.control_frames);
     rt_ref.with_active.push(WithFrame {
         ops: Vec::new(),
         allocs: Vec::new(),
         controls,
-        control_marks,
+        control_frames,
     });
 }
 
@@ -1358,7 +1448,7 @@ pub unsafe extern "C" fn noev_rt_with_do(rt: *mut NoevRuntime) {
     };
     if let Some(mut frame) = rt_ref.with_active.pop() {
         rt_ref.controls = std::mem::take(&mut frame.controls);
-        rt_ref.control_marks = std::mem::take(&mut frame.control_marks);
+        rt_ref.control_frames = std::mem::take(&mut frame.control_frames);
         rt_ref.with_pending.push(frame);
     }
 }
@@ -1399,6 +1489,32 @@ pub unsafe extern "C" fn noev_qis_mz(
         return rt_ref.fail(RuntimeError::new("null output pointer in mz"));
     }
     match rt_ref.measure_inner(q.0) {
+        Ok(result) => {
+            unsafe { *out = result };
+            true
+        }
+        Err(err) => rt_ref.fail(err),
+    }
+}
+
+/// Measures `q` in the Z basis and resets it to \|0⟩ without freeing it, writing its
+/// [`NoevResult`] to `out`.
+///
+/// # Safety
+/// `rt` and `out` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn noev_qis_mz_reset(
+    rt: *mut NoevRuntime,
+    q: NoevQubit,
+    out: *mut NoevResult,
+) -> bool {
+    let Some(rt_ref) = (unsafe { rt_mut(rt) }) else {
+        return false;
+    };
+    if out.is_null() {
+        return rt_ref.fail(RuntimeError::new("null output pointer in mz_reset"));
+    }
+    match rt_ref.measure_reset_inner(q.0) {
         Ok(result) => {
             unsafe { *out = result };
             true

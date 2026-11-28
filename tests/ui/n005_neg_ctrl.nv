@@ -1,0 +1,22 @@
+// Negative controls obey the same borrow rules as positive controls.
+fn conflict_self() {
+    let a = |0>
+    ctrl !a { a.x() }           //~ N005
+    mv a.discard()
+}
+
+fn conflict_dup() {
+    let a = |0>
+    let b = |0>
+    ctrl !a, a { b.x() }        //~ N005
+    mv a.discard()
+    mv b.discard()
+}
+
+fn conflict_dup_neg() {
+    let a = |0>
+    let b = |0>
+    ctrl !a, !a { b.x() }       //~ N005
+    mv a.discard()
+    mv b.discard()
+}

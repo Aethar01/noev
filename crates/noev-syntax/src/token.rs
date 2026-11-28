@@ -43,6 +43,7 @@ pub enum TokenKind {
     Impl,
     In,
     Let,
+    Loop,
     Match,
     Mut,
     Not,
@@ -96,6 +97,8 @@ pub enum TokenKind {
     // Punctuation
     Dot,
     DotDot,
+    DotDotEq,
+    Question,
     Comma,
     Semi,
     Colon,
@@ -145,6 +148,7 @@ impl TokenKind {
             b"impl" => Impl,
             b"in" => In,
             b"let" => Let,
+            b"loop" => Loop,
             b"match" => Match,
             b"mut" => Mut,
             b"not" => Not,
@@ -171,7 +175,18 @@ impl TokenKind {
         use TokenKind::*;
         matches!(
             self,
-            Ident | Int | Float | Imag | Ket | Str | True | False | SelfValue | RParen | RBracket
+            Ident
+                | Int
+                | Float
+                | Imag
+                | Ket
+                | Str
+                | True
+                | False
+                | SelfValue
+                | RParen
+                | RBracket
+                | Question
         )
     }
 
@@ -198,6 +213,8 @@ impl TokenKind {
         matches!(
             self,
             Dot | DotDot
+                | DotDotEq
+                | Question
                 | ColonColon
                 | Colon
                 | Comma

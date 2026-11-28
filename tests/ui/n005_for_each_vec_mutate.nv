@@ -1,0 +1,13 @@
+// N005: mutating a Vec while iterating over it in `for x in v` is rejected.
+
+fn mutate_during_for_each() {
+    let mut v: Vec<Int> = Vec::new()
+    v.push(1)
+    v.push(2)
+    for x in v {
+        let _ = x
+        let _ = v.pop()             //~ N005
+    }
+}
+
+fn main() {}

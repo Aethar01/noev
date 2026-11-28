@@ -7,6 +7,36 @@ before 1.0.
 
 ## [Unreleased]
 
+### Tooling
+
+- Added target real-time / loop-bound capability checking (`max_loop_iterations` and `realtime_classical` in target descriptions) and `-g` / `--debug` DWARF debug info emission in LLVM and Cranelift codegen.
+- Upgraded the package manager with Git dependencies (`{ git = "…", rev/tag/branch = "…" }`), Cargo-style semver `version` validation, `noev.lock` lockfile pinning, and parallel module reading/lexing.
+- Added VS Code extension in `editors/vscode/` (TextMate grammar synced with `website/src/grammars/noev.tmLanguage.json`, language configuration, and LSP client launching `noev lsp`).
+- Upgraded `noev lsp` with completions (`.`, `::`, gates, methods, locals, `std::*`), signature help, find references, rename, code actions/quick fixes (`N001`, `N003`, missing `std::*` imports), inlay hints (inferred types, implicit `ref`/`mut` lends, inferred `rev`), workspace symbols, semantic tokens, and document formatting.
+- Added `noev doc` (`///` documentation generator emitting Markdown or standalone HTML) and `noev repl` (interactive Read-Eval-Print Loop).
+- Added `noev fmt [--check]` comment-preserving source formatter.
+- Added `--message-format=json` (NDJSON diagnostics), `noev new <name> [--lib]` and `noev init [--lib]` package scaffolding, and `noev expand` (printing inferred `rev` modifiers and explicit `ref`/`mut` lends).
+
+### Standard Library
+
+- Added `std::quantum` providing the standard quantum interfaces (`Oracle`, `Ansatz`, `Hamiltonian`), variational helpers (`prepare_ansatz`, `vqe_energy`), generic reversible `qft` / `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `uniform`, and Draper QFT quantum integer arithmetic (`QInt<N>`).
+- Added `std::iter::Iterator` and general `for x in iterable` loops (over arrays, `Vec<T>`, and `Iterator` types), `std::collections::{Map, Set}`, `String::chars() -> Vec<String>`, and `Distribution<T>` methods `len()`, `outcomes() -> Vec<(T, Int)>`, and `combine(other)`.
+
+### Language
+
+- Added per-monomorphisation circuit analysis (so generic runs calling concrete circuit-compatible trait `impl`s compile as circuits rather than falling back to shot-by-shot) and `unsafe rev fn` with custom `adj = inv_fn` and `ctrl = ctrl_fn` implementations across the spec, compiler, IR, native codegen, and Tree-sitter.
+- Added closures (`|x| expr`, `|x: Int| -> Int { … }`, `|| expr`, `mv |…| expr`), `impl Trait` function parameter types, and prelude function traits (`Fn`, `FnMut`, `FnOnce`), with full capture-mode inference, linear `FnOnce` ownership checks (N002/N003), zero-overhead monomorphised codegen across interpreter/Cranelift/LLVM, and Tree-sitter support.
+- Extended const-size arithmetic to support general subtraction (`N - M`, checked by N024), symbolic multiplication (`N * M`), and integer division (`N / 2`, `N / M`), plus `while`-condition bounds facts in the ownership prover and reversible array `split::<K>` / `concat` prelude primitives.
+- Added user-defined lossless conversions via `std::convert::From<T>`, supporting both `Target::from(x)` and `Target(x)` shorthand for structs, enums, aliases, built-in types, and generic `T: From<Src>` bounds.
+- Added match guards (`pat if cond => body`) and or-patterns (`A | B`, including nested or-patterns with bindings and full exhaustiveness checking), across the spec, compiler, native codegen, and Tree-sitter.
+- Added the `?` error propagation operator on `Option<T>` and `Result<T, E>` (with full N003 linear consumption checks on early return, `mv opt?` support, native codegen, and Tree-sitter grammar support).
+- Added module-level `const` items (`const NAME: Type = expr`), supporting `pub` visibility, cross-module imports, compile-time integer evaluation for array lengths (`[Qubit; N]`) and index-bounds proving, LSP hover/go-to-definition/symbols, and Tree-sitter grammar support.
+- Added `loop { … }` expressions and `break expr` value returns (supporting both classical and linear values, with N003 consumption checks on early exit), across the spec, compiler, native codegen, and Tree-sitter.
+- Added inclusive range loops (`for i in a..=b`), including compile-time index bounds proving (`a <= i <= b`), Tree-sitter grammar support, and native codegen.
+- Added non-consuming mid-circuit measurement `measure_reset(mut self) -> Bit` (and `[Qubit; N]::measure_reset` / free function `measure_reset`), measuring in Z and resetting to `|0>` so qubits can be reused in syndrome loops and auto-released if untouched, across interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and LSP docs.
+- Added block-level adjoint (`adj { … }`), inverting an entire reversible block (including loops, `ctrl`, `with`/`do`, and nested `adj`) across the interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and Tree-sitter.
+- Added negative quantum controls (`ctrl !a { … }` and mixed `ctrl !a, b { … }`, controlling on `|0>` instead of `|1>`), supported across the interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and Tree-sitter.
+
 ## [0.5.1] - 2026-11-27
 
 ### Simulator & Backends

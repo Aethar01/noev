@@ -1,0 +1,7 @@
+// `?` is an early return: any live linear qubit in scope is N003.
+fn leak_on_try(x: Option<Int>) -> Option<Int> {
+    let q = |+>
+    let n = x? //~ N003
+    mv q.discard()
+    Some(n)
+}

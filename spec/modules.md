@@ -147,7 +147,7 @@ The prelude holds what almost every program uses, as Rust's does:
   observables, maths;
 - `discard`, `Basis` and `measure_in`, `print` and `eprint` ([std.md](std.md));
 - the built-in types (`Vec<T>` included) and `Option` and `Result` with their variants ([types.md](types.md));
-- `Copy` and `Measure` ([types.md](types.md) §6).
+- `Copy`, `Measure`, `Fn`, `FnMut` and `FnOnce` ([types.md](types.md) §6).
 
 The other standard-library items live in modules of their own:
 
@@ -164,6 +164,10 @@ The other standard-library items live in modules of their own:
 | `Backend`, `Target`, `Level`, `Capabilities`, `Circuit`, `Instruction`, `Op`, `GateKind`, `Shots`, `ShotCount`, `BackendError` | `std::backend` |
 | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`, `Neg`, `BitNot`, and the `…Assign` traits | `std::ops` |
 | `Eq`, `Ord`           | `std::cmp`          |
+| `From`                | `std::convert`      |
+| `Iterator`            | `std::iter`         |
+| `Map`, `Set`          | `std::collections`  |
+| `Oracle`, `Ansatz`, `Hamiltonian`, `prepare_ansatz`, `vqe_energy`, `uniform`, `qft`, `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `QInt` | `std::quantum` |
 
 A name used without its import is an error whose diagnostic suggests the `use` line.
 Naming the prelude directly as `std::prelude` and paths rooted at `core` are reserved.
@@ -178,27 +182,34 @@ name = "vqe"
 version = "0.1.0"
 
 [dependencies]
-qlib = "1.2"
+qlib = { path = "../qlib", version = "1.2" }
+circuits = { git = "https://example.com/circuits.git", tag = "v0.4.0" }
 ```
 
 - Modules within a package may refer to each other freely, including in cycles.
 - Packages may not depend on each other in a cycle.
 - `std` and `core` are always available and are not listed.
-- Versions follow semantic versioning, and requirements mean what they mean in Cargo:
-  `"1.2"` accepts `1.2.0` up to, not including, `2.0.0`.
+- Dependencies specify either a local directory (`path = "…"`) or a Git repository
+  (`git = "…"`, with optional `rev`, `tag`, or `branch`). Git checkouts are cached locally
+  and pinned to their resolved commit SHA in `noev.lock`.
+- Versions follow semantic versioning, and optional `version` requirements follow Cargo
+  semantics: `"1.2"` (or `"^1.2"`) accepts `1.2.0` up to, not including, `2.0.0`; `"~1.2.3"`,
+  `"=1.2.3"`, and comparison operators (`>=`, `<=`, `>`, `<`, comma-separated) are also
+  checked against the dependency's `[package] version`.
 
 ## 8. Compilation
 
-Each file is lexed and parsed on its own, so files can be processed in parallel (for now
-they are parsed one after another, into one syntax tree for the package). Spans keep
-their 8-byte size: each file gets its own range of `u32` byte offsets, and the file is found
-from the offset (the technique rustc uses). Name resolution then runs over all of a package's
-modules together, and type and ownership checking run per function as they do now.
+Each file is read and lexed on its own (in parallel across threads when a package has
+multiple modules), then parsed in deterministic module order into one syntax tree for the
+package. Spans keep their 8-byte size: each file gets its own range of `u32` byte offsets,
+and the file is found from the offset (the technique rustc uses). Name resolution then runs
+over all of a package's modules together, and type and ownership checking run per function as
+they do now.
 
 ## 9. Grammar
 
 ```ebnf
-item        = [ vis ] ( struct_def | fn_def | trait_def | extern_def )
+item        = [ vis ] ( struct_def | enum_def | type_alias | const_def | fn_def | trait_def | extern_def )
             | impl_def
             | use_decl ;
 vis         = "pub" [ "(" ( "pkg" | "super" | "self" | "in" path_prefix ) ")" ] ;
