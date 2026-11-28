@@ -9,6 +9,7 @@ before 1.0.
 
 ### Language
 
+- Added module-level `const` items (`const NAME: Type = expr`), supporting `pub` visibility, cross-module imports, compile-time integer evaluation for array lengths (`[Qubit; N]`) and index-bounds proving, LSP hover/go-to-definition/symbols, and Tree-sitter grammar support.
 - Added `loop { … }` expressions and `break expr` value returns (supporting both classical and linear values, with N003 consumption checks on early exit), across the spec, compiler, native codegen, and Tree-sitter.
 - Added inclusive range loops (`for i in a..=b`), including compile-time index bounds proving (`a <= i <= b`), Tree-sitter grammar support, and native codegen.
 - Added non-consuming mid-circuit measurement `measure_reset(mut self) -> Bit` (and `[Qubit; N]::measure_reset` / free function `measure_reset`), measuring in Z and resetting to `|0>` so qubits can be reused in syndrome loops and auto-released if untouched, across interpreter, circuits, OpenQASM 3, QIR, Cranelift, LLVM, and LSP docs.

@@ -59,8 +59,25 @@ pub enum Res {
     /// A size parameter, as an `Int`: `N` in `for i in 0..N`. Its value is known in each
     /// copy of the generic function.
     Size(Ty),
+    /// A module-level constant (`const NAME: Type = expr`).
+    Const(ItemId),
     /// An `extern "C" fn` used as a function pointer value (`spec/interop.md` §3).
     FnPtr(FnId),
+}
+
+/// Information about a module-level `const` item.
+#[derive(Clone, Copy, Debug)]
+pub struct ConstInfo {
+    /// The constant's type (must be classical/copyable).
+    pub ty: Ty,
+    /// Its initialiser expression.
+    pub value: ExprId,
+    /// Compile-time integer value when the constant is an `Int` expression evaluable at compile time.
+    pub int_val: Option<i64>,
+    /// The module declaring the constant.
+    pub module: ModuleId,
+    /// Span of the constant's name.
+    pub name_span: Span,
 }
 
 /// What a call calls.
@@ -336,6 +353,8 @@ pub struct Typed {
     pub locals: Vec<Local>,
     /// Every function, indexed by [`FnId::index`].
     pub fns: Vec<FnInfo>,
+    /// Module-level `const` items, by their [`ItemId`].
+    pub consts: FxHashMap<ItemId, ConstInfo>,
     /// Each `sample` expression's run.
     pub runs: FxHashMap<ExprId, Run>,
     /// The program's `fn main`, in the root module of the package being compiled.
@@ -580,6 +599,7 @@ pub fn check(ast: &Ast) -> (Typed, Vec<Diagnostic>) {
         aliases: FxHashMap::default(),
         alias_types: FxHashMap::default(),
         resolving_aliases: Vec::new(),
+        resolving_consts: Vec::new(),
         type_params: Vec::new(),
         struct_params: FxHashMap::default(),
         inference: Vec::new(),
@@ -648,6 +668,8 @@ struct Checker<'a> {
     alias_types: FxHashMap<ItemId, Ty>,
     /// The aliases being resolved, innermost last, to catch one that names itself.
     resolving_aliases: Vec<ItemId>,
+    /// The `const` items currently being evaluated at compile time, to catch cycles.
+    resolving_consts: Vec<ItemId>,
     /// The type parameters in scope, by name.
     type_params: Vec<(Symbol, Ty)>,
     /// The type parameters of each generic struct or enum, by name.
@@ -1148,9 +1170,52 @@ impl<'a> Checker<'a> {
                     // Finished `impl`s are found through `self.t.impls`.
                     self.impl_assoc.clear();
                 }
-                ItemKind::Use(_) | ItemKind::Type { .. } | ItemKind::Error => {}
+                ItemKind::Use(_) | ItemKind::Type { .. } | ItemKind::Const { .. } | ItemKind::Error => {}
             }
             self.type_params.clear();
+        }
+        // Resolve module-level `const` item types and compile-time integer values.
+        for &item in items {
+            let ItemKind::Const {
+                name_span,
+                ty,
+                value,
+                ..
+            } = ast.item(item).kind
+            else {
+                continue;
+            };
+            let module = self.scopes.item_module(item);
+            self.module = module;
+            let resolved_ty = self.resolve_type(ty);
+            if !self.t.types.is_wildcard(resolved_ty)
+                && self.t.types.linearity(resolved_ty) != crate::ty::Kind::Copyable
+            {
+                self.error(
+                    ast.ty(ty).span,
+                    "a `const` item must have a classical copyable type",
+                );
+            }
+            if !self.t.types.is_wildcard(resolved_ty)
+                && matches!(self.t.types.kind(resolved_ty), TyKind::Ref { .. })
+            {
+                self.error(ast.ty(ty).span, "a `const` item cannot have a reference type");
+            }
+            let int_val = if resolved_ty == Ty::INT {
+                self.eval_const_int(item)
+            } else {
+                None
+            };
+            self.t.consts.insert(
+                item,
+                ConstInfo {
+                    ty: resolved_ty,
+                    value,
+                    int_val,
+                    module,
+                    name_span,
+                },
+            );
         }
         // Instances made while fields were being resolved may have missed some.
         self.t.types.refill_instances();
@@ -2388,11 +2453,17 @@ impl<'a> Checker<'a> {
         match ast.ty(id).kind {
             TypeKind::Size(n) => self.t.types.intern(TyKind::Size(n)),
             TypeKind::SizeExpr(e) => self.size_expr(e).unwrap_or(Ty::ERROR),
-            TypeKind::Path(segments)
-                if let [name] = *ast.list(segments)
-                    && let Some(ty) = self.size_param(name) =>
-            {
-                ty
+            TypeKind::Path(segments) if let [name] = *ast.list(segments) => {
+                if let Some(ty) = self.size_param(name) {
+                    ty
+                } else if let Some(item) = self.path_const(None, name, ast.ty(id).span)
+                    && let Some(v) = self.eval_const_int(item)
+                    && v >= 0
+                {
+                    self.t.types.intern(TyKind::Size(v as u64))
+                } else {
+                    self.resolve_type(id)
+                }
             }
             _ => self.resolve_type(id),
         }
@@ -2408,7 +2479,20 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => {
                 let found = match self.t.res[id.index()] {
                     Res::Size(size) => Some(size),
-                    _ => self.size_param(name),
+                    Res::Const(item) => self
+                        .eval_const_int(item)
+                        .filter(|&v| v >= 0)
+                        .map(|v| self.t.types.intern(TyKind::Size(v as u64))),
+                    _ => self.size_param(name).or_else(|| {
+                        let item = self.path_const(None, name, expr.span)?;
+                        let v = self.eval_const_int(item)?;
+                        if v < 0 {
+                            self.error(expr.span, "an array length cannot be negative");
+                            return None;
+                        }
+                        self.t.res[id.index()] = Res::Const(item);
+                        Some(self.t.types.intern(TyKind::Size(v as u64)))
+                    }),
                 };
                 if found.is_none() {
                     let message = format!(
@@ -2419,6 +2503,30 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 found
+            }
+            ExprKind::Path(segments) => {
+                let (at, rest) = self.qualify(segments, expr.span)?;
+                let [name] = *rest else {
+                    self.error(expr.span, "expected a constant integer size");
+                    return None;
+                };
+                let Some(item) = self.path_const(at, name, expr.span) else {
+                    self.error(
+                        expr.span,
+                        format!("cannot find the constant `{}`", self.path_text(segments)),
+                    );
+                    return None;
+                };
+                let Some(v) = self.eval_const_int(item) else {
+                    self.error(expr.span, "this constant cannot be evaluated as an integer size");
+                    return None;
+                };
+                if v < 0 {
+                    self.error(expr.span, "an array length cannot be negative");
+                    return None;
+                }
+                self.t.res[id.index()] = Res::Const(item);
+                Some(self.t.types.intern(TyKind::Size(v as u64)))
             }
             ExprKind::Binary {
                 op: BinaryOp::Add,
@@ -2569,9 +2677,19 @@ impl<'a> Checker<'a> {
                         Some(len) => self.t.types.sized_array(elem, len),
                         None => Ty::ERROR,
                     },
-                    Len::Param(name) => match self.size_param(name) {
-                        Some(len) => self.t.types.sized_array(elem, len),
-                        None => {
+                    Len::Param(name) => {
+                        if let Some(len) = self.size_param(name) {
+                            self.t.types.sized_array(elem, len)
+                        } else if let Some(item) = self.path_const(None, name, node.span)
+                            && let Some(v) = self.eval_const_int(item)
+                        {
+                            if v < 0 {
+                                self.error(node.span, "an array length cannot be negative");
+                                Ty::ERROR
+                            } else {
+                                self.t.types.array(elem, v as u64)
+                            }
+                        } else {
                             let message = format!(
                                 "cannot find the size `{0}`; declare it with `const {0}: Int`",
                                 self.name(name)
@@ -2579,7 +2697,7 @@ impl<'a> Checker<'a> {
                             self.error(node.span, message);
                             Ty::ERROR
                         }
-                    },
+                    }
                 }
             }
             TypeKind::Size(_) | TypeKind::SizeExpr(_) => {
@@ -2734,6 +2852,19 @@ impl<'a> Checker<'a> {
 impl<'a> Checker<'a> {
     fn check_bodies(&mut self) {
         let ast = self.ast;
+        // Check module-level `const` initialisers.
+        let const_items: Vec<(ItemId, ConstInfo)> =
+            self.t.consts.iter().map(|(&id, &info)| (id, info)).collect();
+        for (_item, info) in const_items {
+            self.module = info.module;
+            self.type_params.clear();
+            self.self_ty = None;
+            self.ret = info.ty;
+            self.scope.clear();
+            self.loop_stack.clear();
+            self.runs = 0;
+            self.expr(info.value, Expect::Ty(info.ty));
+        }
         for (index, decl) in ast.all_fns().iter().enumerate() {
             let f = FnId::from_index(index);
             let Some(body) = decl.body else { continue };
@@ -3802,6 +3933,10 @@ impl<'a> Checker<'a> {
             self.t.res[id.index()] = Res::Size(size);
             return Ty::INT;
         }
+        if let Some(item) = self.path_const(None, name, span) {
+            self.t.res[id.index()] = Res::Const(item);
+            return self.t.consts.get(&item).map_or(Ty::ERROR, |c| c.ty);
+        }
         if let Ok(Some(FnRef::Fn(f))) = self.path_fn(None, name, span)
             && self.ast.function(f).extern_kind == ExternKind::CExport
         {
@@ -3865,7 +4000,7 @@ impl<'a> Checker<'a> {
                     Some(self.t.types.struct_ty(id))
                 }
             },
-            Binding::Module(_) | Binding::Fn(_) => None,
+            Binding::Module(_) | Binding::Fn(_) | Binding::Const(_) => None,
         }
     }
 
@@ -4309,6 +4444,74 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The `const` item `name` names in module `at` (or lexically when `at` is `None`).
+    fn path_const(&mut self, at: Option<ModuleId>, name: Symbol, span: Span) -> Option<ItemId> {
+        let found = match at {
+            None => self.scopes.lexical(self.module, name, Ns::Value),
+            Some(module) => self.scopes.qualified(self.module, module, name, Ns::Value),
+        };
+        match self.found(found, name, span) {
+            Some(Binding::Const(item)) => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a `const` item as a compile-time `i64` (for array sizes and index proofs),
+    /// detecting cyclic constant definitions.
+    fn eval_const_int(&mut self, item: ItemId) -> Option<i64> {
+        if let Some(info) = self.t.consts.get(&item) {
+            return info.int_val;
+        }
+        let ItemKind::Const { value, name_span, .. } = self.ast.item(item).kind else {
+            return None;
+        };
+        if self.resolving_consts.contains(&item) {
+            self.error(name_span, "cyclic `const` definition");
+            return None;
+        }
+        self.resolving_consts.push(item);
+        let saved_module = self.module;
+        self.module = self.scopes.item_module(item);
+        let result = self.eval_int_expr(value);
+        self.module = saved_module;
+        self.resolving_consts.pop();
+        result
+    }
+
+    fn eval_int_expr(&mut self, id: ExprId) -> Option<i64> {
+        let expr = *self.ast.expr(id);
+        match expr.kind {
+            ExprKind::Int(v) => i64::try_from(v).ok(),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => self.eval_int_expr(operand)?.checked_neg(),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let a = self.eval_int_expr(lhs)?;
+                let b = self.eval_int_expr(rhs)?;
+                match op {
+                    BinaryOp::Add => a.checked_add(b),
+                    BinaryOp::Sub => a.checked_sub(b),
+                    BinaryOp::Mul => a.checked_mul(b),
+                    BinaryOp::Div if b != 0 => a.checked_div(b),
+                    BinaryOp::Rem if b != 0 => a.checked_rem(b),
+                    _ => None,
+                }
+            }
+            ExprKind::Name(name) => {
+                let item = self.path_const(None, name, expr.span)?;
+                self.eval_const_int(item)
+            }
+            ExprKind::Path(segments) => {
+                let (at, rest) = self.qualify(segments, expr.span)?;
+                let [name] = *rest else { return None };
+                let item = self.path_const(at, name, expr.span)?;
+                self.eval_const_int(item)
+            }
+            _ => None,
+        }
+    }
+
     /// What a lookup found, reporting a name that is private or ambiguous.
     fn found(&mut self, found: Option<Found>, name: Symbol, span: Span) -> Option<Binding> {
         match found? {
@@ -4396,6 +4599,10 @@ impl<'a> Checker<'a> {
             return self.bare_value(id, *name, expect, span);
         }
         if let ([name], Some(module)) = (rest, at) {
+            if let Some(item) = self.path_const(Some(module), *name, span) {
+                self.t.res[id.index()] = Res::Const(item);
+                return self.t.consts.get(&item).map_or(Ty::ERROR, |c| c.ty);
+            }
             let path = self.path_text(segments);
             let message = if !matches!(self.path_fn(Some(module), *name, span), Ok(None)) {
                 format!("`{path}` is a function; call it with `{path}(…)`")

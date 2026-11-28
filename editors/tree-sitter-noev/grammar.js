@@ -57,6 +57,7 @@ module.exports = grammar({
         $.struct_item,
         $.enum_item,
         $.type_item,
+        $.const_item,
         $.function_item,
         $.trait_item,
         $.impl_item,
@@ -147,6 +148,17 @@ module.exports = grammar({
         field('name', alias($.identifier, $.type_identifier)),
         '=',
         field('type', $._type),
+      ),
+
+    const_item: ($) =>
+      seq(
+        optional($.visibility_modifier),
+        'const',
+        field('name', $.identifier),
+        ':',
+        field('type', $._type),
+        '=',
+        field('value', $._expression),
       ),
 
     struct_item: ($) =>

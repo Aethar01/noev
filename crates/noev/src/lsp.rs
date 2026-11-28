@@ -590,6 +590,14 @@ impl Document {
             }
             (_, Some(Res::Builtin(b))) => return Some(docs::builtin(b)),
             (_, Some(Res::Variant(s, index))) => return self.describe_variant(s, index),
+            (_, Some(Res::Const(item))) => {
+                if let ItemKind::Const { name, ty, .. } = self.ast.item(item).kind {
+                    let ty_text = self.span_text(self.ast.ty(ty).span);
+                    let code = format!("const {}: {ty_text}", self.ast.name(name));
+                    let doc = self.doc_comment(self.ast.item(item).span).unwrap_or_default();
+                    return Some((code, doc));
+                }
+            }
             (ExprKind::Name(name), _) => {
                 if let Some(found) = self.describe_struct(name) {
                     return Some(found);
@@ -762,6 +770,12 @@ impl Document {
                     let span = ast.ty(ty).span;
                     let named = self.span_text(span);
                     let code = format!("type {} = {named}", ast.name(name));
+                    Some((code, self.doc_comment(item.span).unwrap_or_default()))
+                }
+                ItemKind::Const { name: n, ty, .. } if n == name => {
+                    let span = ast.ty(ty).span;
+                    let ty_text = self.span_text(span);
+                    let code = format!("const {}: {ty_text}", ast.name(name));
                     Some((code, self.doc_comment(item.span).unwrap_or_default()))
                 }
                 _ => None,
@@ -1129,10 +1143,12 @@ impl Document {
             // A variable, or the name of a struct in a struct literal.
             ExprKind::Path(_) => match self.typed.res.get(expr.index())? {
                 Res::Variant(s, index) => self.variant_span(*s, *index),
+                Res::Const(item) => Some(self.typed.consts.get(item)?.name_span),
                 _ => None,
             },
             ExprKind::Name(name) => match self.typed.res.get(expr.index())? {
                 Res::Local(local) => Some(self.typed.local(*local).span),
+                Res::Const(item) => Some(self.typed.consts.get(item)?.name_span),
                 _ => self.struct_named(name),
             },
             ExprKind::Field { base, name } => {
@@ -1280,6 +1296,23 @@ impl Document {
                             ast.name(name).to_string(),
                             Some(named),
                             SymbolKind::TYPE_PARAMETER,
+                            item.span,
+                            name_span,
+                            None,
+                        ))
+                    }
+                    ItemKind::Const {
+                        name,
+                        name_span,
+                        ty,
+                        ..
+                    } => {
+                        let span = ast.ty(ty).span;
+                        let ty_text = self.span_text(span).to_string();
+                        Some(symbol(
+                            ast.name(name).to_string(),
+                            Some(ty_text),
+                            SymbolKind::CONSTANT,
                             item.span,
                             name_span,
                             None,

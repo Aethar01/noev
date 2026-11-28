@@ -1535,6 +1535,12 @@ impl Builder<'_> {
                 Some(Operand::Const(Const::Int(n as i64)))
             }
             ExprKind::Name(_) | ExprKind::Path(_)
+                if let Res::Const(item) = self.typed.res[id.index()] =>
+            {
+                let value = self.typed.consts[&item].value;
+                Some(self.operand(value))
+            }
+            ExprKind::Name(_) | ExprKind::Path(_)
                 if let Res::FnPtr(f) = self.typed.res[id.index()] =>
             {
                 let ty = self.ty(id);
@@ -1860,6 +1866,10 @@ impl Builder<'_> {
             ExprKind::Path(_) => match self.typed.res[id.index()] {
                 Res::Builtin(Builtin::Const(c)) => self.set(&dest, Rvalue::FloatConst(c)),
                 Res::Variant(_, index) => self.set(&dest, Rvalue::Variant(index, Vec::new())),
+                Res::Const(item) => {
+                    let value = self.typed.consts[&item].value;
+                    self.expr_into(value, dest);
+                }
                 _ => {}
             },
             ExprKind::Match { scrutinee, arms } => self.match_into(id, scrutinee, arms, dest),

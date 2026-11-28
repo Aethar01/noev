@@ -1569,6 +1569,17 @@ pub enum ItemKind {
         /// The type it names.
         ty: TypeId,
     },
+    /// `const NAME: Type = expr`: a module-level classical constant.
+    Const {
+        /// The constant's name.
+        name: Symbol,
+        /// Where the name is.
+        name_span: Span,
+        /// The declared type.
+        ty: TypeId,
+        /// The initialiser expression.
+        value: ExprId,
+    },
     /// `trait Name { … }`.
     Trait {
         /// The trait's name.

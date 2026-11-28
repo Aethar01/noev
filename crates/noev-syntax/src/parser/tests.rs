@@ -894,3 +894,10 @@ fn inclusive_range_for() {
 fn loop_expression() {
     assert_eq!(expr("loop { break 42 }"), "(loop)");
 }
+
+#[test]
+fn const_item() {
+    let parsed = parse("pub const N: Int = 4\nconst PI2: Float = 6.28\n");
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.ast.all_items().len(), 2);
+}

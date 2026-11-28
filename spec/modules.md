@@ -198,7 +198,7 @@ modules together, and type and ownership checking run per function as they do no
 ## 9. Grammar
 
 ```ebnf
-item        = [ vis ] ( struct_def | fn_def | trait_def | extern_def )
+item        = [ vis ] ( struct_def | enum_def | type_alias | const_def | fn_def | trait_def | extern_def )
             | impl_def
             | use_decl ;
 vis         = "pub" [ "(" ( "pkg" | "super" | "self" | "in" path_prefix ) ")" ] ;

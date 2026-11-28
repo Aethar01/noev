@@ -155,11 +155,16 @@ pub fn assume_at_least_zero(form: &Linear) -> Option<Fact> {
 pub fn linear(ast: &Ast, typed: &Typed, id: ExprId) -> Option<Linear> {
     match ast.expr(id).kind {
         ExprKind::Int(value) => Some(Linear::constant(i64::try_from(value).ok()?)),
-        ExprKind::Name(_) => match typed.res[id.index()] {
+        ExprKind::Name(_) | ExprKind::Path(_) => match typed.res[id.index()] {
             Res::Local(local) if typed.local(local).ty == Ty::INT => {
                 Some(Linear::var(Var::Local(local)))
             }
             Res::Size(size) => Some(Linear::var(Var::Size(size))),
+            Res::Const(item) => typed
+                .consts
+                .get(&item)
+                .and_then(|c| c.int_val)
+                .map(Linear::constant),
             _ => None,
         },
         ExprKind::Unary {

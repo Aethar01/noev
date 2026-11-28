@@ -491,6 +491,20 @@ impl Parser<'_> {
                     ty,
                 }
             }
+            TokenKind::Ident if self.nth_is_word(0, "const") => {
+                self.bump();
+                let (name, name_span) = self.name("a constant name");
+                self.expect(TokenKind::Colon, "`:` and the constant's type");
+                let ty = self.ty();
+                self.expect(TokenKind::Eq, "`=` and the constant's value");
+                let value = self.expr();
+                ItemKind::Const {
+                    name,
+                    name_span,
+                    ty,
+                    value,
+                }
+            }
             TokenKind::Trait => self.trait_def(),
             TokenKind::Impl => self.impl_def(),
             TokenKind::Extern => {

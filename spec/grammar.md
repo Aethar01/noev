@@ -55,7 +55,7 @@ ordinary identifiers, so `let adj = build_graph(edges)` is valid.
 | `do`    | it directly follows the closing `}` of a `with` block       |
 | `within` | it directly follows an expectation value (see below)       |
 | `pkg`, `super` | they start a path and are followed by `::` ([modules.md](modules.md)) |
-| `const` | it starts a generic parameter, after `<` or `,` ([types.md](types.md) §6) |
+| `const` | it starts a top-level constant (`const N: Int = 4`) or a generic size parameter (`const N: Int`) |
 | `where` | it follows a signature, before its body or `{`          |
 
 ### Literals
@@ -179,10 +179,11 @@ Terminals are quoted. `sep` is a line break (as defined above), `;` or `,` where
 
 ```ebnf
 program     = { item } ;
-item        = [ vis ] ( struct_def | enum_def | type_alias | fn_def | trait_def | extern_def )
+item        = [ vis ] ( struct_def | enum_def | type_alias | const_def | fn_def | trait_def | extern_def )
             | impl_def | use_decl ;                     (* vis, use_decl: modules.md §9 *)
 
 type_alias  = "type" IDENT "=" type ;
+const_def   = "const" IDENT ":" type "=" expr ;
 
 generics    = "<" generic { "," generic } [ "," ] ">" ;
 generic     = IDENT [ ":" bounds ] [ "=" type ]         (* a type parameter; `= type` on traits *)

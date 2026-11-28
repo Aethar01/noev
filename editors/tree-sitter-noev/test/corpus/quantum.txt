@@ -371,3 +371,19 @@ fn f() -> Int {
             (break_statement
               (integer)))))
       (identifier))))
+
+================================================================================
+Module-level const item
+================================================================================
+
+pub const QUBITS: Int = 4
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_item
+    (visibility_modifier)
+    (identifier)
+    (type_path
+      (type_identifier))
+    (integer)))
