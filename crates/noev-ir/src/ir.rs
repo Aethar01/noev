@@ -359,6 +359,14 @@ pub enum Stmt {
         /// The qubit.
         qubit: Place,
     },
+    /// Measure a qubit in the Z basis into a `Bit` place and reset it to \|0⟩ without
+    /// consuming it.
+    MeasureReset {
+        /// Where the result goes.
+        dest: Place,
+        /// The qubit.
+        qubit: Place,
+    },
     /// Return a qubit to \|0⟩.
     Reset(Place),
     /// Release a qubit, which must be in \|0⟩.
@@ -721,6 +729,9 @@ impl Program {
             }
             Stmt::Measure { dest, qubit } => {
                 format!("{} = measure {}", place_text(dest), place_text(qubit))
+            }
+            Stmt::MeasureReset { dest, qubit } => {
+                format!("{} = measure_reset {}", place_text(dest), place_text(qubit))
             }
             Stmt::Reset(place) => format!("reset {}", place_text(place)),
             Stmt::Release(place) => format!("release {}", place_text(place)),

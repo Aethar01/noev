@@ -574,6 +574,7 @@ fn is_quantum_op(ast: &Ast, typed: &Typed, quantum: &[bool], e: ExprId) -> bool 
             Some(Callee::Builtin(
                 Builtin::Gate(_)
                 | Builtin::Measure
+                | Builtin::MeasureReset
                 | Builtin::MeasureIn
                 | Builtin::Reset
                 | Builtin::Discard
@@ -1444,7 +1445,7 @@ impl<'a> Walker<'a> {
         }
         let any = tainted_args.iter().any(|&(_, t)| t);
         match callee {
-            Some(Callee::Builtin(Builtin::Measure)) => true,
+            Some(Callee::Builtin(Builtin::Measure | Builtin::MeasureReset)) => true,
             // Only a simulator running gate by gate can show its state (`inspects`).
             Some(Callee::Builtin(Builtin::Amplitudes)) => false,
             // The basis decides the gates, as an angle does.

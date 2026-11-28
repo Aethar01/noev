@@ -2690,13 +2690,14 @@ impl Builder<'_> {
                 let register = self.operand(first);
                 self.set(&dest, Rvalue::Amplitudes(register));
             }
-            Builtin::Measure => {
+            Builtin::Measure | Builtin::MeasureReset => {
                 let Some(first) = first else { return };
                 let target = self.qubit_place(first);
                 let dest = dest.unwrap_or_else(|| {
                     let ty = self.ty(id);
                     self.temp(ty)
                 });
+                let is_reset = matches!(builtin, Builtin::MeasureReset);
                 match *({
                     let ty = self.ty(first);
                     let ty = self.types.deref(ty);
@@ -2705,16 +2706,34 @@ impl Builder<'_> {
                     TyKind::Array(_, len) => {
                         for k in 0..len {
                             let index = Proj::Index(Operand::Const(Const::Int(k as i64)));
-                            self.push(Stmt::Measure {
-                                dest: dest.with(index.clone()),
-                                qubit: target.with(index),
-                            });
+                            let stmt = if is_reset {
+                                Stmt::MeasureReset {
+                                    dest: dest.with(index.clone()),
+                                    qubit: target.with(index),
+                                }
+                            } else {
+                                Stmt::Measure {
+                                    dest: dest.with(index.clone()),
+                                    qubit: target.with(index),
+                                }
+                            };
+                            self.push(stmt);
                         }
                     }
-                    _ => self.push(Stmt::Measure {
-                        dest,
-                        qubit: target,
-                    }),
+                    _ => {
+                        let stmt = if is_reset {
+                            Stmt::MeasureReset {
+                                dest,
+                                qubit: target,
+                            }
+                        } else {
+                            Stmt::Measure {
+                                dest,
+                                qubit: target,
+                            }
+                        };
+                        self.push(stmt);
+                    }
                 }
             }
             // The standard library's `measure_in`: into the Z basis (X: `h`; Y: `adj s`, `h`),

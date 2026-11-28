@@ -1301,13 +1301,18 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 qubits,
                 params,
             } => self.lower_gate(*gate, *adjoint, qubits, params),
-            Stmt::Measure { dest, qubit } => {
+            Stmt::Measure { dest, qubit } | Stmt::MeasureReset { dest, qubit } => {
+                let sym = if matches!(stmt, Stmt::MeasureReset { .. }) {
+                    "noev_qis_mz_reset"
+                } else {
+                    "noev_qis_mz"
+                };
                 let q = self.load_qubit_place(qubit)?;
                 let (dst_addr, _) = self.place_addr(dest)?;
                 let res_slot = self.alloc_temp_slot(8, 8);
                 let mz_id = self.rt_imports.get(
                     self.module,
-                    "noev_qis_mz",
+                    sym,
                     &[self.ptr_ty, self.ptr_ty, self.ptr_ty],
                     Some(types::I8),
                 )?;

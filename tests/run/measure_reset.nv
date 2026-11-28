@@ -1,0 +1,58 @@
+// Non-consuming mid-circuit measurement (`measure_reset`):
+// measures in Z and resets to |0>, leaving the qubit reusable and provably |0>.
+
+circuit fn repeat_syndrome() -> (Bit, Bit, Bit) {
+    let data = |1>
+    let anc = |0>
+
+    // Round 1: copy data into ancilla, measure & reset ancilla.
+    ctrl data { anc.x() }
+    let s1 = anc.measure_reset()
+
+    // Round 2: ancilla is back in |0>, flip data to |0> and re-measure.
+    data.x()
+    ctrl data { anc.x() }
+    let s2 = anc.measure_reset()
+
+    // Round 3: ancilla is still |0>, apply X to ancilla and measure via free function.
+    anc.x()
+    let s3 = measure_reset(anc)
+
+    // Both `data` and `anc` are now provably |0> or consumed:
+    let _ = mv data.measure()
+    // `anc` was just `measure_reset`'d, so it is provably |0> and auto-releases at scope exit!
+    (s1, s2, s3)
+}
+
+fn main() {
+    // Method form on a single qubit, reused multiple times.
+    let q = |1>
+    let b1 = q.measure_reset()
+    let b2 = q.measure_reset()
+    q.x()
+    let b3 = measure_reset(q)
+    let b4 = mv q.measure()
+    print("single={b1}{b2}{b3}{b4}")
+
+    // Register form (`[Qubit; N]`).
+    let r = |101>
+    let m1 = r.measure_reset()
+    let m2 = measure_reset(r)
+    print("reg1={m1} reg2={m2}")
+
+    // Mid-circuit feedback in a circuit using `measure_reset`.
+    let d = sample 16 { repeat_syndrome() }
+    print("circuit={d.count((1, 0, 1))}")
+
+    // Dynamic classical control in a circuit: measure_reset + conditional correction.
+    let d2 = sample 16 {
+        let a = |1>
+        let t = |0>
+        let bit = a.measure_reset()
+        if bit == 1 {
+            t.x()
+        }
+        (bit, mv a.measure(), mv t.measure())
+    }
+    print("feedback={d2.count((1, 0, 1))}")
+}

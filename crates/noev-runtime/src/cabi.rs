@@ -640,6 +640,18 @@ impl NoevRuntime {
     }
 
     fn measure_inner(&mut self, qubit: usize) -> Result<NoevResult, RuntimeError> {
+        self.measure_with_mode(qubit, true)
+    }
+
+    fn measure_reset_inner(&mut self, qubit: usize) -> Result<NoevResult, RuntimeError> {
+        self.measure_with_mode(qubit, false)
+    }
+
+    fn measure_with_mode(
+        &mut self,
+        qubit: usize,
+        consume: bool,
+    ) -> Result<NoevResult, RuntimeError> {
         self.measured = true;
         match &mut self.mode {
             Mode::Simulate => {}
@@ -650,7 +662,11 @@ impl NoevRuntime {
                     .instructions
                     .push(Instruction::Measure { qubit, clbit });
                 circuit.clbits += 1;
-                recording.free.push((qubit, true));
+                if consume {
+                    recording.free.push((qubit, true));
+                } else {
+                    circuit.instructions.push(Instruction::Reset(qubit));
+                }
                 return Ok(NoevResult::clbit(clbit));
             }
         }
@@ -667,7 +683,9 @@ impl NoevRuntime {
                 })
                 .map_err(backend_error)?;
         }
-        self.free.push(qubit);
+        if consume {
+            self.free.push(qubit);
+        }
         Ok(NoevResult::bit(bit))
     }
 
@@ -1471,6 +1489,32 @@ pub unsafe extern "C" fn noev_qis_mz(
         return rt_ref.fail(RuntimeError::new("null output pointer in mz"));
     }
     match rt_ref.measure_inner(q.0) {
+        Ok(result) => {
+            unsafe { *out = result };
+            true
+        }
+        Err(err) => rt_ref.fail(err),
+    }
+}
+
+/// Measures `q` in the Z basis and resets it to \|0⟩ without freeing it, writing its
+/// [`NoevResult`] to `out`.
+///
+/// # Safety
+/// `rt` and `out` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn noev_qis_mz_reset(
+    rt: *mut NoevRuntime,
+    q: NoevQubit,
+    out: *mut NoevResult,
+) -> bool {
+    let Some(rt_ref) = (unsafe { rt_mut(rt) }) else {
+        return false;
+    };
+    if out.is_null() {
+        return rt_ref.fail(RuntimeError::new("null output pointer in mz_reset"));
+    }
+    match rt_ref.measure_reset_inner(q.0) {
         Ok(result) => {
             unsafe { *out = result };
             true

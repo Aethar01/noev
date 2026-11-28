@@ -16,6 +16,9 @@ pub enum Builtin {
     Gate(Gate),
     /// `measure`, on a qubit or an array of qubits.
     Measure,
+    /// `measure_reset`, on a qubit or an array of qubits: measure in Z and reset to \|0⟩
+    /// without consuming.
+    MeasureReset,
     /// `measure_in(basis)`, on a qubit or an array of qubits. Standard library: a rotation
     /// into the Z basis, then `measure`.
     MeasureIn,
@@ -288,6 +291,7 @@ impl Builtin {
             _ => !matches!(
                 self,
                 Builtin::Measure
+                    | Builtin::MeasureReset
                     | Builtin::MeasureIn
                     | Builtin::Reset
                     | Builtin::Discard
@@ -308,6 +312,7 @@ impl Builtin {
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Measure => "measure",
+            Builtin::MeasureReset => "measure_reset",
             Builtin::MeasureIn => "measure_in",
             Builtin::Reset => "reset",
             Builtin::Discard => "discard",
@@ -551,6 +556,10 @@ pub fn method(types: &mut Types, base: Ty, name: &str) -> Option<(Builtin, Sig)>
                     Builtin::Measure,
                     Sig::new(Some(OwnKind::Mv), vec![], Ty::BIT, No),
                 ),
+                "measure_reset" => (
+                    Builtin::MeasureReset,
+                    Sig::new(Some(OwnKind::Mut), vec![], Ty::BIT, No),
+                ),
                 "measure_in" => (
                     Builtin::MeasureIn,
                     Sig::new(Some(OwnKind::Mv), vec![types.basis?], Ty::BIT, No),
@@ -586,6 +595,15 @@ pub fn method(types: &mut Types, base: Ty, name: &str) -> Option<(Builtin, Sig)>
             Some((
                 Builtin::Measure,
                 Sig::new(Some(OwnKind::Mv), vec![], bits, No),
+            ))
+        }
+        TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _)
+            if name == "measure_reset" =>
+        {
+            let bits = types.measured(base)?;
+            Some((
+                Builtin::MeasureReset,
+                Sig::new(Some(OwnKind::Mut), vec![], bits, No),
             ))
         }
         TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _) if name == "measure_in" => {
@@ -689,6 +707,10 @@ pub fn function(types: &mut Types, name: &str) -> Option<(Builtin, Sig)> {
         "measure" => (
             Builtin::Measure,
             Sig::new(None, vec![Ty::QUBIT], Ty::BIT, No),
+        ),
+        "measure_reset" => (
+            Builtin::MeasureReset,
+            Sig::new(None, vec![qubit_mut], Ty::BIT, No),
         ),
         "measure_in" => (
             Builtin::MeasureIn,

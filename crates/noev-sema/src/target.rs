@@ -1028,6 +1028,7 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                     if let Some(Callee::Builtin(
                         Builtin::Gate(_)
                         | Builtin::Measure
+                        | Builtin::MeasureReset
                         | Builtin::MeasureIn
                         | Builtin::Reset
                         | Builtin::Discard

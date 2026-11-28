@@ -5060,6 +5060,7 @@ impl<'a> Checker<'a> {
             "print" | "eprint" => self.print_call(id, text == "eprint", args),
             "qasm" => self.qasm_call(id, args, span),
             "measure" => self.measure_fn(id, args, span),
+            "measure_reset" => self.measure_reset_fn(id, args, span),
             "amplitudes" => self.amplitudes_fn(id, args, span),
             "fft" | "ifft" => self.fourier_fn(id, text == "ifft", args, span),
             "stdout" | "stderr" | "stdin" | "var" | "args" | "current_dir" | "read_to_string"
@@ -6549,6 +6550,39 @@ impl<'a> Checker<'a> {
                 Ty::ERROR
             }
         }
+    }
+
+    /// The free function `measure_reset`, on a mutable qubit or array of qubits.
+    fn measure_reset_fn(&mut self, id: ExprId, args: &[ExprId], span: Span) -> Ty {
+        self.t.callees[id.index()] = Some(Callee::Builtin(Builtin::MeasureReset));
+        let [arg] = *args else {
+            self.error(span, "`measure_reset` takes one qubit or array of qubits");
+            self.skip_args(args);
+            return Ty::ERROR;
+        };
+        let found = self.expr(arg, Expect::None);
+        let base = self.t.types.deref(found);
+        if self.t.types.is_wildcard(base) {
+            return Ty::ERROR;
+        }
+        let ret = if base == Ty::QUBIT {
+            Ty::BIT
+        } else if matches!(
+            self.t.types.kind(base),
+            TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _)
+        ) {
+            self.t.types.measured(base).unwrap_or(Ty::ERROR)
+        } else {
+            let message = format!(
+                "`measure_reset` takes a qubit or `[Qubit; N]`, but this is {}",
+                self.show(found)
+            );
+            self.error(self.ast.expr(arg).span, message);
+            return Ty::ERROR;
+        };
+        let expected = self.t.types.reference(true, base);
+        self.coerce(arg, found, expected);
+        ret
     }
 
     /// The free function `measure`, on a qubit or an array of qubits.

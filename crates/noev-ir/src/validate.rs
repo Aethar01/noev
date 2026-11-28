@@ -95,7 +95,7 @@ pub fn validate(program: &Program) -> Vec<String> {
                         qubits.iter().for_each(|q| check_place(q, &mut report));
                         params.iter().for_each(|p| check_operand(p, &mut report));
                     }
-                    Stmt::Measure { dest, qubit } => {
+                    Stmt::Measure { dest, qubit } | Stmt::MeasureReset { dest, qubit } => {
                         check_place(dest, &mut report);
                         check_place(qubit, &mut report);
                     }

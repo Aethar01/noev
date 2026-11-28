@@ -4300,13 +4300,18 @@ impl Owner<'_> {
             .filter(|i| !carried.contains(i))
             .collect();
         self.release(&finished);
-        // `q.reset()` puts a whole owned `Qubit` back in |0⟩ (`spec/ownership.md` §9).
-        if callee == Some(Callee::Builtin(Builtin::Reset))
-            && let Some(target) = receiver.or_else(|| args.first().copied())
+        // `q.reset()` and `q.measure_reset()` put a whole owned `Qubit` or `[Qubit; N]` back in |0⟩ (`spec/ownership.md` §9).
+        if matches!(
+            callee,
+            Some(Callee::Builtin(Builtin::Reset | Builtin::MeasureReset))
+        ) && let Some(target) = receiver.or_else(|| args.first().copied())
             && let Some(place) = self.place_of(target)
             && place.proj.is_empty()
             && !self.is_reference(place.root)
-            && self.typed.local(place.root).ty == Ty::QUBIT
+            && matches!(
+                self.typed.types.kind(self.typed.local(place.root).ty),
+                TyKind::Qubit | TyKind::Array(Ty::QUBIT, _) | TyKind::SizedArray(Ty::QUBIT, _)
+            )
         {
             self.locals[place.root.index()].zero = true;
         }

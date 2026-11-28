@@ -63,7 +63,7 @@
 
 (call_expression
   function: (identifier) @function.builtin
-  (#any-of? @function.builtin "X" "Y" "Z" "I" "P" "PX" "print" "eprint" "measure" "measure_in" "swap" "qasm"))
+  (#any-of? @function.builtin "X" "Y" "Z" "I" "P" "PX" "print" "eprint" "measure" "measure_reset" "measure_in" "swap" "qasm"))
 
 (method_identifier) @function.method.call
 

@@ -1,0 +1,15 @@
+// Valid `measure_reset` usage including reuse and auto-release of |0>.
+fn syndrome() -> (Bit, Bit) {
+    let anc = |1>
+    let b1 = anc.measure_reset()
+    let b2 = measure_reset(anc)
+    // `anc` is provably in |0> after `measure_reset`, so auto-released here.
+    (b1, b2)
+}
+
+fn reg() -> [Bit; 2] {
+    let r = |10>
+    let out = r.measure_reset()
+    // `r` is provably in |00> after `measure_reset`, so auto-released here.
+    out
+}

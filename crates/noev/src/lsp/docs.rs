@@ -14,6 +14,13 @@ pub fn builtin(b: Builtin) -> (String, String) {
             "Measures the qubit in the Z basis and consumes it. On `[Qubit; N]`, measures every \
              qubit and gives `[Bit; N]`.\n\nNot reversible. Also a free function: `measure(mv q)`.",
         ),
+        Builtin::MeasureReset => (
+            "fn measure_reset(mut self) -> Bit",
+            "Measures the qubit in the Z basis and resets it to |0⟩ without consuming it, so it \
+             can be reused (for example in repeated syndrome extraction). On `[Qubit; N]`, \
+             measures and resets every qubit and gives `[Bit; N]`.\n\nNot reversible. Also a free \
+             function: `measure_reset(q)`.",
+        ),
         Builtin::MeasureIn => (
             "fn measure_in(mv self, basis: Basis) -> Bit",
             "Measures the qubit in `Basis::X`, `Basis::Y` or `Basis::Z` and consumes it: 0 for \

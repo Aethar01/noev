@@ -39,6 +39,8 @@ All measurement and reset operations are irreversible (`N013` in reversible cont
 | Call | Receiver / arg | Return | Notes |
 | --- | --- | --- | --- |
 | `mv q.measure()` | `mv self: Qubit` | `Bit` | Measure in Z basis, consuming `q` |
+| `q.measure_reset()` | `mut self: Qubit` | `Bit` | Measure in Z basis and reset to `\|0>`; `q` stays usable (auto-releases if untouched) |
+| `r.measure_reset()` | `mut self: [Qubit; N]` | `[Bit; N]` | Measure and reset every qubit in `r` to `\|0>` without consuming `r` |
 | `mv r.measure()` | `mv self: [Qubit; N]` | `[Bit; N]` | Measure every qubit in Z basis (via `Measure` trait) |
 | `mv q.measure_in(basis)` | `mv self`, `basis: Basis` | `Bit` / `[Bit; N]` | Measure in `Basis::X`, `Basis::Y`, or `Basis::Z` (`0` = +1, `1` = −1) |
 | `<s\| mv q` / `<prep()\| mv r` | Consumes `q` / `r` | `Bool` | Measurement test against basis labels or a reversible preparation |

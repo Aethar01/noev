@@ -826,6 +826,11 @@ impl Machine<'_> {
                 let value = self.measurement(qubit)?;
                 self.store(dest, value)
             }
+            Stmt::MeasureReset { dest, qubit } => {
+                let qubit = self.qubit(qubit)?;
+                let value = self.measurement_reset(qubit)?;
+                self.store(dest, value)
+            }
             Stmt::Reset(place) => {
                 let qubit = self.qubit(place)?;
                 if unsafe { cabi::noev_rt_qubit_reset(&mut self.rt, NoevQubit(qubit)) } {
@@ -1345,6 +1350,18 @@ impl Machine<'_> {
     fn measurement(&mut self, qubit: usize) -> Result<Value> {
         let mut res = NoevResult(0);
         if !unsafe { cabi::noev_qis_mz(&mut self.rt, NoevQubit(qubit), &mut res) } {
+            return Err(self.rt.take_error());
+        }
+        if cabi::noev_rt_result_is_clbit(res) {
+            Ok(Value::Clbit(cabi::noev_rt_result_clbit_index(res)))
+        } else {
+            Ok(Value::Bit(res.as_bit()))
+        }
+    }
+
+    fn measurement_reset(&mut self, qubit: usize) -> Result<Value> {
+        let mut res = NoevResult(0);
+        if !unsafe { cabi::noev_qis_mz_reset(&mut self.rt, NoevQubit(qubit), &mut res) } {
             return Err(self.rt.take_error());
         }
         if cabi::noev_rt_result_is_clbit(res) {

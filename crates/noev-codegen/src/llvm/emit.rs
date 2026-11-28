@@ -1299,7 +1299,8 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 qubits,
                 params,
             } => self.emit_gate(*gate, *adjoint, qubits, params),
-            Stmt::Measure { dest, qubit } => {
+            Stmt::Measure { dest, qubit } | Stmt::MeasureReset { dest, qubit } => {
+                let is_reset = matches!(stmt, Stmt::MeasureReset { .. });
                 let q = self.load_qubit_place(qubit)?;
                 let (dst_addr, _) = self.place_addr(dest)?;
                 if qir_abi {
@@ -1326,8 +1327,23 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                     if let Some(d) = dst_addr {
                         let _ = writeln!(self.body, "  store i8 {bit8}, ptr {d}, align 1");
                     }
+                    if is_reset {
+                        self.declare(
+                            "__quantum__qis__reset__body",
+                            "declare void @__quantum__qis__reset__body(ptr)",
+                        );
+                        let _ = writeln!(
+                            self.body,
+                            "  call void @__quantum__qis__reset__body(ptr {q})"
+                        );
+                    }
                 } else {
-                    self.declare("noev_qis_mz", "declare i8 @noev_qis_mz(ptr, ptr, ptr)");
+                    let sym = if is_reset {
+                        "noev_qis_mz_reset"
+                    } else {
+                        "noev_qis_mz"
+                    };
+                    self.declare(sym, &format!("declare i8 @{sym}(ptr, ptr, ptr)"));
                     self.declare(
                         "noev_rt_result_read",
                         "declare i8 @noev_rt_result_read(ptr, i64)",
@@ -1336,7 +1352,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                     let ok = self.fresh();
                     let _ = writeln!(
                         self.body,
-                        "  {ok} = call i8 @noev_qis_mz(ptr %rt, ptr {q}, ptr {slot})"
+                        "  {ok} = call i8 @{sym}(ptr %rt, ptr {q}, ptr {slot})"
                     );
                     self.check_ok(&ok);
                     let res = self.fresh();
