@@ -9,6 +9,7 @@ before 1.0.
 
 ### Tooling
 
+- Added VS Code extension in `editors/vscode/` (TextMate grammar synced with `website/src/grammars/noev.tmLanguage.json`, language configuration, and LSP client launching `noev lsp`).
 - Upgraded `noev lsp` with completions (`.`, `::`, gates, methods, locals, `std::*`), signature help, find references, rename, code actions/quick fixes (`N001`, `N003`, missing `std::*` imports), inlay hints (inferred types, implicit `ref`/`mut` lends, inferred `rev`), workspace symbols, semantic tokens, and document formatting.
 - Added `noev doc` (`///` documentation generator emitting Markdown or standalone HTML) and `noev repl` (interactive Read-Eval-Print Loop).
 - Added `noev fmt [--check]` comment-preserving source formatter.

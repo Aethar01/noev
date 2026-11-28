@@ -1,0 +1,69 @@
+{
+  "name": "noev-vscode",
+  "displayName": "Noev",
+  "description": "Syntax highlighting, diagnostics, hover, completions, inlay hints, formatting, and LSP support for the Noev hybrid classical-quantum language.",
+  "version": "0.5.1",
+  "publisher": "noev-lang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aethar01/noev"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:noev"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "noev",
+        "aliases": ["Noev", "noev"],
+        "extensions": [".nv"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "noev",
+        "scopeName": "source.noev",
+        "path": "./syntaxes/noev.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "noev.restartServer",
+        "title": "Noev: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Noev",
+      "properties": {
+        "noev.serverPath": {
+          "type": "string",
+          "default": "noev",
+          "description": "Path to the `noev` compiler binary used to launch `noev lsp`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

@@ -133,7 +133,7 @@
       "patterns": [
         {
           "name": "support.type.builtin.noev",
-          "match": "\\b(?:Qubit|Bit|Int|Float|Complex|Bool|String|Observable|Distribution|Basis|Option|Result|Vec|State|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|c32|c64)\\b"
+          "match": "\\b(?:Qubit|Bit|Int|Float|Complex|Bool|String|Observable|Distribution|Basis|Option|Result|Vec|Map|Set|QInt|State|Fn|FnMut|FnOnce|Iterator|From|Oracle|Ansatz|Hamiltonian|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|c32|c64)\\b"
         },
         {
           "name": "entity.name.type.noev",
@@ -161,7 +161,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.noev",
-          "match": "\\b(?:X|Y|Z|I|P|PX|print|eprint|measure|measure_in|swap|discard|release|qasm)\\b(?=\\s*\\()"
+          "match": "\\b(?:X|Y|Z|I|P|PX|print|eprint|measure|measure_reset|measure_in|split|concat|swap|discard|release|qasm)\\b(?=\\s*(?::<|\\())"
         },
         {
           "name": "entity.name.function.noev",
@@ -173,7 +173,7 @@
       "patterns": [
         {
           "name": "keyword.operator.noev",
-          "match": "->|=>|::|\\.\\.|<<=|>>=|<<|>>|==|!=|<=|>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|[+\\-*/%&|^~<>=]"
+          "match": "->|=>|::|\\.\\.=|\\.\\.|<<=|>>=|<<|>>|==|!=|<=|>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|[+\\-*/%&|^~<>=?!]"
         }
       ]
     }

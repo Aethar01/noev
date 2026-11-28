@@ -64,6 +64,17 @@ Features provided to any LSP-compatible editor:
 - Inlay hints (inferred `let` types, implicit `ref`/`mut` lends, and inferred `rev` modifiers)
 - Document & workspace symbols, semantic tokens, and document formatting (`noev fmt`)
 
+## VS Code extension
+
+The repository includes a VS Code extension in `editors/vscode/` with TextMate syntax highlighting, language configuration, and an LSP client wired to `noev lsp`:
+
+```bash
+cd editors/vscode
+npm install && npm run compile
+```
+
+Set `noev.serverPath` in VS Code settings if the `noev` binary is not on your `PATH`.
+
 ## Tree-sitter and Neovim
 
 The repository includes a tree-sitter grammar in `editors/tree-sitter-noev/` (syntax highlighting, indentation, and folding) and a Neovim 0.11+ plugin configuration in `editors/nvim/`:
