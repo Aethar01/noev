@@ -565,7 +565,3 @@ fn main() {
     let (x, y) = bell_pair()
 }
 ```
-
-## 4. Open questions
-
-(None currently open — closures (`|x| …`, `mv |x| …`) are specified above and in [types.md](types.md) §6.)

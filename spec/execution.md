@@ -207,7 +207,7 @@ while not done {
 }
 ```
 
-A circuit that needs more runs shot by shot for now, with the warning saying why:
+A run that contains any of the following executes shot by shot, with a warning saying why:
 
 - an `if`, `match` or `while` on a measurement result that prints, starts a repeated run (`sample`, an
   expectation value), leaves early (`return`, `break`, `continue`), or changes a variable from
@@ -254,12 +254,3 @@ not circuits.
 | ---- | ----------------------------------------------------------- |
 | N021 | A `circuit fn` is not a circuit, or is not a closed run      |
 | N022 | A repeated run prints                                       |
-
-## 9. Open questions
-
-- **More on `Distribution`**: marginals and higher-level statistical helpers (iterating over
-  outcomes via `.outcomes()` and merging distributions via `.combine()` are specified in
-  [std.md](std.md) §2).
-- **Measurement results in `while` conditions**: allowed by the rule, but a loop that runs
-  until a measurement succeeds has no bound on its length. Simulators handle it; hardware
-  targets may need a bound.

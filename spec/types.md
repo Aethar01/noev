@@ -196,14 +196,14 @@ The number of qubits still follows from the types, so `|0{bits}>` with `bits: [B
 `[Qubit; 4]`. A label computed from a measurement result prepares the qubit conditionally, as
 `if m { q.x() }` would, so a circuit can still use it. In a bra, each computed label picks
 its qubit's basis and expected outcome: `<{bits}| mv r` is `true` when `r` measures as
-`bits`. Expectation values take only fixed labels for now.
+`bits`. Expectation values take only fixed labels.
 
 **Ordering:** labels map to array indices left to right. `|01>` gives `r` with `r[0]`
 in \|0⟩ and `r[1]` in \|1⟩, the same order as the array literal `[|0>, |1>]`. This is
 reading order, not Qiskit's little-endian bit-string order; the backends translate.
 
 A ket literal is the only way to create qubits. Because its state is known exactly, the
-compiler can track it, which later allows qubits that are provably back in \|0⟩ to be
+compiler can track it, which allows qubits that are provably back in \|0⟩ to be
 released automatically (see [ownership.md](ownership.md) §9).
 
 The array repeat form `[|0>; N]` evaluates the ket `N` times, giving `N` independent fresh
@@ -227,7 +227,7 @@ compiler may skip the measurement and release the qubits directly (see
 `Observable` is a classical, copyable type: a real-weighted sum of products of Pauli
 operators, built with the core functions `X(i)`, `Y(i)`, `Z(i)` and `I()` and the
 operators `+`, `-` and `*` (see [core.md](core.md) §4), and the standard library's projectors
-`P` and `PX` ([std.md](std.md) §3).
+`P` and `PX` ([std.md](std.md) §4).
 
 `<ψ| H |ψ>` has type `Float`, where `H: Observable` and `ψ` is a preparation whose type is
 pure quantum. Pauli indices refer to the qubits of `ψ`'s value in order: for a struct, its
@@ -320,7 +320,7 @@ types. Calling `Target(x)` or `Target::from(x)` resolves through `From` for any 
 | `Float → Int`              | `f.trunc()`, `f.round()`, `f.floor()`, `f.ceil()` | Exact; NaN and infinities are runtime errors |
 | `Bit ↔ Bool`               | `Bool(b)`, `Bit(flag)` | `1` ↔ `true`                     |
 | `Bit → Int`, `Bool → Int`  | `Int(b)`          | `0` or `1`                            |
-| `Int → Bit`                | none yet          | Write `if n == 0 { 0 } else { 1 }`, or wait for `Bit::try_from` |
+| `Int → Bit`                | none              | Write `if n == 0 { 0 } else { 1 }` |
 | Sized integer → `Int`, or to a sized integer that holds every value | `Int(x)`, `i64(x)` | Exact (`u8 → i16`, `i32 → i64`, `u32 → u64`) |
 | Any other integer → sized integer | `u8::try_from(n)` | `Ok` when it is in range, otherwise `Err` saying why |
 | Integer → `Float`, `f32`   | `Float(n)`, `f32(n)` | As `Int → Float`: rounded past the type's exact range |
@@ -414,8 +414,8 @@ copied, so the bound marks exactly what a body cannot do for qubits. `Copy` is d
 compiler from a type's structure (§5), never written in an `impl`: classical values are
 `Copy`, and so is a shared reference `ref T`, even to a qubit. An exclusive reference `mut T`
 can be dropped but not copied, so it is not `Copy`; given as a `T`, it is treated like a
-qubit: passed on or returned, never dropped. There is no bound for "can be dropped but not
-copied" yet; one can be added without breaking anything.
+qubit: passed on or returned, never dropped. There is no trait bound for affine
+("droppable but not copyable") types.
 
 There is no bound saying a type holds qubits: it would let a body do nothing new. What a
 body does with a quantum value is a trait of its own, such as `Measure`.
@@ -695,11 +695,3 @@ type  = "b" | "o" | "x" | "X" | "e"  (binary, octal, hex, HEX for Int; exponent 
 | `:e`       | `Float`             | Scientific notation              |
 
 A spec that does not apply to the value's type is a compile error.
-
-## 8. Open questions
-
-- **Classical values that are expensive to copy** (growable arrays, maps): `String`
-  and `Distribution` use value semantics with shared storage, while `Vec<T>` is affine;
-  whether future collection types follow `Vec<T>` is open.
-- **String indexing and Unicode**: grapheme/scalar-value iteration alongside UTF-8 byte lengths.
-- **Angles.** Whether rotation angles get their own type (with units) or stay `Float`.

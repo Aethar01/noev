@@ -26,9 +26,9 @@ vqe/
         └── ising.nv         // hamiltonians::ising
 ```
 
-A single file still works on its own: `noev run file.nv` treats it as a package with one
-module. A program written before modules stays valid, except that standard-library items
-outside the prelude (§6) now need a `use`; the error for such a name suggests the import.
+A single file also works on its own: `noev run file.nv` treats it as a package with one
+module. Standard-library items outside the prelude (§6) require a `use` import; the error
+for an unimported standard-library name suggests the import.
 
 Rust's `mod` declarations were left out deliberately: they repeat what the file tree
 already says.
@@ -199,12 +199,9 @@ circuits = { git = "https://example.com/circuits.git", tag = "v0.4.0" }
 
 ## 8. Compilation
 
-Each file is read and lexed on its own (in parallel across threads when a package has
-multiple modules), then parsed in deterministic module order into one syntax tree for the
-package. Spans keep their 8-byte size: each file gets its own range of `u32` byte offsets,
-and the file is found from the offset (the technique rustc uses). Name resolution then runs
-over all of a package's modules together, and type and ownership checking run per function as
-they do now.
+All modules in a package are parsed into a single package unit. Name resolution runs over
+all of a package's modules together, allowing mutual references across modules, and type and
+ownership checking run per function.
 
 ## 9. Grammar
 
@@ -224,9 +221,3 @@ path_prefix = ( IDENT | "pkg" | "super" ) { "::" IDENT } ;
 
 `pub`, `use` and `as` are reserved keywords; `pkg` and `super` are contextual. After
 `pub`, a `(` always starts a visibility, as in Rust.
-
-## 10. Open questions
-
-- **Package registry**: where packages are published and fetched from, which belongs to the
-  tooling as much as the language. Until there is one, dependencies are paths or git URLs,
-  as Cargo allows.

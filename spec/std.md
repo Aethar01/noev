@@ -28,8 +28,7 @@ fn discard(q: Qubit) {
 }
 ```
 
-Also a method of `Qubit`: `mv q.discard()`. (Written as a method once Noev can add methods to
-built-in types.)
+Also a method of `Qubit`: `mv q.discard()`.
 
 This is the safe way to give back a qubit in an unknown state. `release` (core, `unsafe`)
 skips the reset and trusts the qubit is already in \|0⟩.
@@ -162,7 +161,7 @@ is a file or pipe, and always flushed when the program ends. Standard error is n
 Reference definition, in terms of `std::io` below:
 
 ```noev
-fn print(values: …) {           // variadic: not expressible in Noev yet
+fn print(values: …) {           // variadic built-in
     let out = stdout().lock()
     out.write(/* values joined by " " */)
     out.write("\n")

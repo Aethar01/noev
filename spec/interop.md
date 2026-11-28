@@ -208,10 +208,3 @@ type        = … | "extern" STRING "fn" "(" [ type { "," type } [ "," ] ] ")" [
 
 `extern` is a reserved keyword. `STRING` is a string literal ([grammar.md](grammar.md)),
 without interpolation; only `"C"` is accepted.
-
-## 7. Open questions
-
-- **Rust without going through C**: a generated two-sided bridge (like the `cxx` crate), so
-  Rust libraries can be imported with checked types.
-- **Closures across the C boundary**: callbacks that capture values, through C's usual
-  `void*` user data.

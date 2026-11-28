@@ -159,12 +159,12 @@ pub fn longer(a: ref String, b: ref String, pick_a: Bool) -> ref[a, b] String {
 - **Within a package**, what a function's return value borrows from is inferred from its body
   (following calls), so `[…]` only needs to be written to make a promise checked against the
   body (returning a borrow from a place not listed is N008).
-- **Elision** still applies when `[…]` is omitted on a library's `pub` function or a trait
+- **Elision** applies when `[…]` is omitted on a library's `pub` function or a trait
   function: a returned borrow borrows from `self` if there is a receiver, otherwise from the
   single parameter whose type holds a reference. Where elision does not decide (such as two
   reference parameters and no `self`), a library's `pub` function or trait signature must name
   the sources in `[…]`.
-- Self-referential structs are out of scope.
+- Self-referential structs are not permitted.
 
 ## 6. Rules
 
@@ -602,9 +602,9 @@ mechanically reversing `my_u`'s gates; when `my_u(q)` is called under a single p
 control `ctrl c { unsafe { my_u(q) } }`, it invokes `my_u_ctrl(ref c, q)`. Explicit
 physical qubit selection remains reserved for target-specific hardware backends.
 
-`release` exists because a reset costs time and adds errors on hardware. Once the compiler
-can prove a qubit is back in \|0⟩ (§9), it releases it without being asked; `release` covers
-the cases it cannot prove yet.
+`release` exists because a reset costs time and adds errors on hardware. When the compiler
+can prove a qubit is back in \|0⟩ (§9), it releases it automatically; `release` covers
+the cases the compiler cannot prove statically.
 
 **Backends that can, check unsafe claims.** On a backend that can check it, such as a simulator
 ([runtime.md](runtime.md) §3), `release` checks that the qubit really is in \|0⟩ and reports
@@ -736,7 +736,7 @@ linear value's every case is handled, and its qubits consumed, on every path.
   (since a failing guard leaves the scrutinee for later arms), and guarded arms do not count
   toward exhaustiveness.
 
-## 15. Error code index
+## 14. Error code index
 
 | Code | Error                                              |
 | ---- | -------------------------------------------------- |

@@ -263,7 +263,7 @@ configuration.
 
 A program can also be built for a dynamic backend, loaded when it starts, so one binary can
 run on a simulator or on hardware. Plug-in shared libraries export `noev_backend_vtable`
-carrying an explicit `abi_version` field (`NOEV_BACKEND_ABI_VERSION`, currently `1`) checked
+carrying an explicit `abi_version` field (`NOEV_BACKEND_ABI_VERSION = 1`) checked
 on load so mismatched plug-ins fail with a clear version diagnostic instead of UB. Targets
 may also declare `max_loop_iterations = N` (bounding loop iterations while qubits are live)
 and `[capabilities] realtime_classical = false` (rejecting mid-circuit classical feedback on
@@ -316,7 +316,7 @@ they are.
   `circuit-2.qasm`, … in the order the program makes them, each with its shot count in a
   comment, or all on standard output without `-o`. What the program prints is dropped.
   `noev run FILE --backend=export [--circuits=DIR]` is the same thing, chosen the way any
-  backend is (§5); a compiled program will take the same `--backend=export`.
+  backend is (§5); a compiled program accepts the same `--backend=export`.
   It is not part of `noev build`, which only compiles: exporting executes the program.
 - The export stops, without failing, where the program first needs something only running
   gives: the results of a `sample` (anything but `shots()`), or a quantum operation outside
