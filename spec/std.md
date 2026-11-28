@@ -288,9 +288,32 @@ maintained C library so Noev never maintains TLS:
   `accept(ref self) -> Result<TcpStream, String>`,
   `close(mv self)`.
 
-## 7. Backend interface and future libraries
+## 7. Quantum interfaces, algorithms, and backends
+
+### `std::quantum`
+
+Standard quantum traits and generic reversible building blocks:
+
+- **Traits:**
+  - `Oracle<const N: Int>` — `rev fn apply(ref self, r: mut [Qubit; N])`
+  - `Ansatz<const N: Int, const P: Int>` — `rev fn prepare(ref self, params: [Float; P], r: mut [Qubit; N])`
+  - `Hamiltonian` — `fn observable(ref self) -> Observable`
+- **Variational helpers:**
+  - `prepare_ansatz<const N: Int, const P: Int, A: Ansatz<N, P>>(ansatz: ref A, params: [Float; P]) -> [Qubit; N]`
+  - `vqe_energy<const N: Int, const P: Int, A: Ansatz<N, P>, H: Hamiltonian>(ansatz: ref A, params: [Float; P], h: ref H) -> Float`
+- **State preparation and transforms:**
+  - `uniform<const N: Int>() -> [Qubit; N]` — prepares $|+\rangle^{\otimes N}$.
+  - `rev fn qft<const N: Int>(r: mut [Qubit; N])` — in-place Quantum Fourier Transform (without final bit-reversal swap).
+  - `rev fn iqft<const N: Int>(r: mut [Qubit; N])` — inverse QFT (`adj qft`).
+- **Grover search:**
+  - `rev fn phase_oracle<const N: Int>(r: mut [Qubit; N], target: [Bit; N])` — flips the phase of basis state `target` using an uncomputed $|-\rangle$ ancilla.
+  - `rev fn grover_diffuse<const N: Int>(r: mut [Qubit; N])` — Grover diffusion operator $2|s\rangle\langle s| - I$ using negative multi-control and an uncomputed $|-\rangle$ ancilla.
+  - `grover_search<const N: Int, O: Oracle<N>>(oracle: ref O, iterations: Int) -> [Bit; N]` — prepares $|+\rangle^{\otimes N}$, applies `oracle.apply` and `grover_diffuse` `iterations` times, and measures.
+- **Quantum integer arithmetic:**
+  - `struct QInt<const N: Int> { pub qubits: [Qubit; N] }` (big-endian unsigned $N$-bit register, `qubits[0]` = MSB): `QInt::zero() -> QInt<N>`, `QInt::from_int(value: Int) -> QInt<N>`, `rev fn add_const(mut self, k: Int)` (Draper QFT phase addition modulo $2^N$; `adj` subtracts), and `fn measure(mv self) -> Int`.
+
+### `std::backend`
 
 `std::backend` (`Backend`, `Target`, `Level`, `Capabilities`, `Circuit`, `Instruction`,
 `Op`, `GateKind`, `Shots`, `ShotCount`, `BackendError`) is specified in
-[runtime.md](runtime.md) §3–§5. Higher-level generic quantum algorithm libraries (QFT,
-Grover, arithmetic circuits, Hamiltonians) build on these primitives.
+[runtime.md](runtime.md) §3–§5.

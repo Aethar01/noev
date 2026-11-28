@@ -9,6 +9,7 @@ before 1.0.
 
 ### Standard Library
 
+- Added `std::quantum` providing the standard quantum interfaces (`Oracle`, `Ansatz`, `Hamiltonian`), variational helpers (`prepare_ansatz`, `vqe_energy`), generic reversible `qft` / `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `uniform`, and Draper QFT quantum integer arithmetic (`QInt<N>`).
 - Added `std::iter::Iterator` and general `for x in iterable` loops (over arrays, `Vec<T>`, and `Iterator` types), `std::collections::{Map, Set}`, `String::chars() -> Vec<String>`, and `Distribution<T>` methods `len()`, `outcomes() -> Vec<(T, Int)>`, and `combine(other)`.
 
 ### Language

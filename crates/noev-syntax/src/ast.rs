@@ -433,6 +433,155 @@ pub trait Fn<Args> {
 }
 ";
 
+/// The standard library's `std::quantum` module (`spec/std.md` §7): standard quantum
+/// interfaces (`Oracle`, `Ansatz`, `Hamiltonian`) and generic reversible algorithms.
+const STD_QUANTUM: &str = "
+pub trait Oracle<const N: Int> {
+    rev fn apply(ref self, r: mut [Qubit; N])
+}
+
+pub trait Ansatz<const N: Int, const P: Int> {
+    rev fn prepare(ref self, params: [Float; P], r: mut [Qubit; N])
+}
+
+pub trait Hamiltonian {
+    fn observable(ref self) -> Observable
+}
+
+pub fn prepare_ansatz<const N: Int, const P: Int, A: Ansatz<N, P>>(
+    ansatz: ref A,
+    params: [Float; P],
+) -> [Qubit; N] {
+    let mut r = [|0>; N]
+    ansatz.prepare(params, mut r)
+    mv r
+}
+
+pub fn vqe_energy<const N: Int, const P: Int, A: Ansatz<N, P>, H: Hamiltonian>(
+    ansatz: ref A,
+    params: [Float; P],
+    h: ref H,
+) -> Float {
+    let obs = h.observable()
+    <prepare_ansatz::<N, P, A>(ansatz, params)| obs |prepare_ansatz::<N, P, A>(ansatz, params)>
+}
+
+pub fn uniform<const N: Int>() -> [Qubit; N] {
+    let mut r = [|0>; N]
+    for i in 0..N {
+        r[i].h()
+    }
+    mv r
+}
+
+pub rev fn qft<const N: Int>(r: mut [Qubit; N]) {
+    for i in 0..N {
+        r[i].h()
+        for j in i + 1..N {
+            ctrl r[j] {
+                r[i].p(Float::PI / Float(1 << (j - i)))
+            }
+        }
+    }
+}
+
+pub rev fn iqft<const N: Int>(r: mut [Qubit; N]) {
+    adj qft(r)
+}
+
+pub rev fn phase_all_ones<const N: Int>(r: mut [Qubit; N]) {
+    if N == 1 {
+        r[0].z()
+    } else if N >= 2 {
+        with {
+            let scratch = [|0>; N]
+            ctrl r[1] {
+                scratch[1].x()
+            }
+            for i in 2..N {
+                ctrl scratch[i - 1], r[i] {
+                    scratch[i].x()
+                }
+            }
+        } do {
+            ctrl scratch[N - 1] {
+                r[0].z()
+            }
+        }
+    }
+}
+
+pub rev fn phase_oracle<const N: Int>(r: mut [Qubit; N], target: [Bit; N]) {
+    for i in 0..N {
+        if target[i] == 0 {
+            r[i].x()
+        }
+    }
+    phase_all_ones(mut r)
+    for i in 0..N {
+        if target[i] == 0 {
+            r[i].x()
+        }
+    }
+}
+
+pub rev fn grover_diffuse<const N: Int>(r: mut [Qubit; N]) {
+    for i in 0..N {
+        r[i].h()
+        r[i].x()
+    }
+    phase_all_ones(mut r)
+    for i in 0..N {
+        r[i].x()
+        r[i].h()
+    }
+}
+
+pub fn grover_search<const N: Int, O: Oracle<N>>(oracle: ref O, iterations: Int) -> [Bit; N] {
+    let mut r = uniform::<N>()
+    for _ in 0..iterations {
+        oracle.apply(mut r)
+        grover_diffuse(mut r)
+    }
+    (mv r).measure()
+}
+
+pub struct QInt<const N: Int> {
+    pub qubits: [Qubit; N],
+
+    pub fn zero() -> QInt<N> {
+        QInt { qubits: [|0>; N] }
+    }
+
+    pub fn from_int(value: Int) -> QInt<N> {
+        let mut qs = [|0>; N]
+        for i in 0..N {
+            if ((value >> (N - 1 - i)) & 1) == 1 {
+                qs[i].x()
+            }
+        }
+        QInt { qubits: mv qs }
+    }
+
+    pub rev fn add_const(mut self, k: Int) {
+        qft(mut self.qubits)
+        for i in 0..N {
+            self.qubits[i].p(Float::TAU * Float(k) / Float(1 << (N - i)))
+        }
+        adj qft(mut self.qubits)
+    }
+
+    pub fn measure(mv self) -> Int {
+        let bits = (mv self.qubits).measure()
+        let mut acc = 0
+        for i in 0..N {
+            acc = acc * 2 + (if bits[i] == 1 { 1 } else { 0 })
+        }
+        acc
+    }
+}
+";
+
 /// The standard library's `std::iter` module (`spec/std.md` §6): the `Iterator` trait.
 const STD_ITER: &str = "
 pub trait Iterator {
@@ -843,8 +992,15 @@ impl Ast {
                 .iter()
                 .any(|e| matches!(e.kind, ExprKind::Closure { .. }));
         let backend = named("backend");
+        let quantum = named("quantum");
         if self.std.is_none()
-            && (named("std") || measure || convert || fn_traits || iter_mod || collections)
+            && (named("std")
+                || measure
+                || convert
+                || fn_traits
+                || iter_mod
+                || collections
+                || quantum)
         {
             let std = self.add_package("std");
             let root = self.package(std).root;
@@ -870,6 +1026,10 @@ impl Ast {
             if collections {
                 let module = self.add_module(root, "collections");
                 self.std_module(module, STD_COLLECTIONS);
+            }
+            if quantum {
+                let module = self.add_module(root, "quantum");
+                self.std_module(module, STD_QUANTUM);
             }
             if backend {
                 let module = self.add_module(root, "backend");

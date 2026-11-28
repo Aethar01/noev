@@ -1,0 +1,59 @@
+use std::quantum::{
+    Ansatz, Hamiltonian, Oracle, QInt, grover_search, iqft, phase_oracle, qft, vqe_energy,
+}
+
+struct TargetOracle<const N: Int> {
+    target: [Bit; N],
+}
+
+impl<const N: Int> Oracle<N> for TargetOracle<N> {
+    rev fn apply(ref self, r: mut [Qubit; N]) {
+        phase_oracle(mut r, self.target)
+    }
+}
+
+struct RyAnsatz {}
+
+impl Ansatz<2, 2> for RyAnsatz {
+    rev fn prepare(ref self, params: [Float; 2], r: mut [Qubit; 2]) {
+        r[0].ry(params[0])
+        r[1].ry(params[1])
+    }
+}
+
+struct IsingZ {}
+
+impl Hamiltonian for IsingZ {
+    fn observable(ref self) -> Observable {
+        Z(0) * Z(1) + 0.5 * Z(0)
+    }
+}
+
+fn main() {
+    // 1. QFT and inverse QFT cancel to identity
+    let mut r = |101>
+    qft(mut r)
+    iqft(mut r)
+    print((mv r).measure())
+
+    // 2. Grover search on 2 qubits: 1 iteration finds the unique target with probability 1.0!
+    let oracle = TargetOracle { target: [1, 0] }
+    let found: [Bit; 2] = grover_search(ref oracle, 1)
+    print(found)
+
+    // 3. VQE energy via Ansatz + Hamiltonian traits
+    let ansatz = RyAnsatz {}
+    let ham = IsingZ {}
+    let e0 = vqe_energy::<2, 2, RyAnsatz, IsingZ>(ref ansatz, [0.0, 0.0], ref ham)
+    let e1 = vqe_energy::<2, 2, RyAnsatz, IsingZ>(ref ansatz, [Float::PI, 0.0], ref ham)
+    print("{e0:.3} {e1:.3}")
+
+    // 4. QInt Draper QFT arithmetic (addition and adjoint subtraction mod 2^4 = 16)
+    let mut q = QInt::<4>::from_int(11)
+    q.add_const(7)
+    print((mv q).measure())
+
+    let mut q2 = QInt::<4>::from_int(3)
+    adj q2.add_const(5)
+    print((mv q2).measure())
+}

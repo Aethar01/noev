@@ -167,6 +167,7 @@ The other standard-library items live in modules of their own:
 | `From`                | `std::convert`      |
 | `Iterator`            | `std::iter`         |
 | `Map`, `Set`          | `std::collections`  |
+| `Oracle`, `Ansatz`, `Hamiltonian`, `prepare_ansatz`, `vqe_energy`, `uniform`, `qft`, `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `QInt` | `std::quantum` |
 
 A name used without its import is an error whose diagnostic suggests the `use` line.
 Naming the prelude directly as `std::prelude` and paths rooted at `core` are reserved.

@@ -2140,8 +2140,8 @@ impl Builder<'_> {
                 }
                 self.set(&dest, Rvalue::Format(out));
             }
-            ExprKind::Ket { parts, .. } => {
-                let state = self.text(expr.span)[1..expr.span.len() as usize - 1].to_string();
+            ExprKind::Ket { qubits, zero, parts } => {
+                let state = self.ket_state(expr.span, qubits, zero);
                 let labels = self.labels(&state, parts);
                 let dest = dest.unwrap_or_else(|| {
                     let ty = self.ty(id);
@@ -2189,9 +2189,14 @@ impl Builder<'_> {
                 }) else {
                     return;
                 };
-                if let ExprKind::Ket { parts, .. } = ast.expr(value).kind {
+                if let ExprKind::Ket {
+                    qubits,
+                    zero,
+                    parts,
+                } = ast.expr(value).kind
+                {
                     let span = ast.expr(value).span;
-                    let state = self.text(span)[1..span.len() as usize - 1].to_string();
+                    let state = self.ket_state(span, qubits, zero);
                     let dest = dest.unwrap_or_else(|| {
                         let ty = self.ty(id);
                         self.temp(ty)
@@ -2862,15 +2867,25 @@ impl Builder<'_> {
         }
     }
 
+    /// Extracts the ket label text, falling back to `|0…0>` for synthetic stdlib kets whose spans
+    /// are empty.
+    fn ket_state(&self, span: Span, qubits: u32, zero: bool) -> String {
+        if span.len() >= 2 {
+            self.text(span)[1..span.len() as usize - 1].to_string()
+        } else if zero {
+            "0".repeat(qubits as usize)
+        } else {
+            String::new()
+        }
+    }
+
     /// A preparation: a ket's fixed labels, or a call with classical arguments.
     fn prep(&mut self, prep: ExprId) -> Option<Prep> {
         let ast = self.ast;
         match ast.expr(prep).kind {
-            ExprKind::Ket { .. } => {
+            ExprKind::Ket { qubits, zero, .. } => {
                 let span = ast.expr(prep).span;
-                Some(Prep::Ket(
-                    self.text(span)[1..span.len() as usize - 1].to_string(),
-                ))
+                Some(Prep::Ket(self.ket_state(span, qubits, zero)))
             }
             ExprKind::Call { args, .. } => {
                 let Some(Callee::Fn(f)) = self.typed.callees[prep.index()] else {

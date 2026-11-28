@@ -651,9 +651,12 @@ monomorphised with zero runtime overhead:
   the closure is linear and implements only `FnOnce` (calling it requires `mv f(…)`, calling
   it twice is N002, and dropping it uncalled is N003).
 
-### Not yet
+### Standard quantum interfaces
 
-The quantum interfaces `Oracle`, `Ansatz` and `Observable` in the standard library.
+`std::quantum` defines the standard quantum algorithm traits `Oracle<const N: Int>`,
+`Ansatz<const N: Int, const P: Int>`, and `Hamiltonian` (which yields an `Observable`),
+together with generic algorithms (`qft`, `iqft`, `grover_diffuse`, `phase_oracle`,
+`grover_search`, `vqe_energy`, and `QInt<const N: Int>`); see [std.md](std.md) §7.
 
 ## 7. Printing and formatting
 

@@ -5059,6 +5059,10 @@ impl<'a> Checker<'a> {
             "From" => Some("convert"),
             "Iterator" => Some("iter"),
             "Map" | "Set" => Some("collections"),
+            "Oracle" | "Ansatz" | "Hamiltonian" | "prepare_ansatz" | "vqe_energy" | "uniform"
+            | "qft" | "iqft" | "phase_oracle" | "grover_diffuse" | "grover_search" | "QInt" => {
+                Some("quantum")
+            }
             _ => None,
         })?;
         Some(format!(
