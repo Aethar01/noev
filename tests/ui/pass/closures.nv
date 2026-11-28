@@ -1,0 +1,20 @@
+fn apply(f: impl Fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+fn apply_twice(f: impl Fn(Int) -> Int, x: Int) -> Int {
+    f(f(x))
+}
+
+fn call_once(f: impl FnOnce(Qubit) -> Bit, q: Qubit) -> Bit {
+    mv f(mv q)
+}
+
+fn main() {
+    let k = 3
+    let a = apply(|x| x + k, 4)
+    let b = apply_twice(|x| x * 2, a)
+    let q = |1>
+    let bit = call_once(|t| mv t.measure(), mv q)
+    let _ = (b, bit)
+}

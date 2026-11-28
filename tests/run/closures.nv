@@ -1,0 +1,66 @@
+// Closures (|x| expr, || expr, mv |…| expr), impl Trait parameters,
+// and Fn / FnMut / FnOnce traits across classical and quantum values.
+
+fn apply(f: impl Fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+fn twice<F: Fn(Int) -> Int>(f: F, x: Int) -> Int {
+    f(f(x))
+}
+
+fn run_mut(f: mut impl FnMut(Int), n: Int) {
+    for i in 0..n {
+        f(i)
+    }
+}
+
+fn consume_once(f: impl FnOnce() -> Bit) -> Bit {
+    mv f()
+}
+
+fn apply_gate(f: impl Fn(mut Qubit), q: mut Qubit) {
+    f(mut q)
+}
+
+struct Counter {
+    val: Int,
+}
+
+fn measure_any(x: impl Measure<Result = Bit>) -> Bit {
+    mv x.measure()
+}
+
+fn main() {
+    // Copy capture + inferred parameter types
+    let offset = 10
+    let add_offset = |x: Int| x + offset
+    print(add_offset(5), apply(|x| x * 3, 7), twice(|x| x + 2, 10))
+
+    // Zero-arg closure + explicit return type block
+    let answer = || -> Int {
+        let a = 20
+        let b = 22
+        a + b
+    }
+    print(answer())
+
+    // Mutable capture (FnMut)
+    let mut sum = 0
+    let mut acc = |d: Int| { sum += d }
+    run_mut(mut acc, 5)
+    print(sum)
+
+    // Linear FnOnce closure capturing a Qubit by move
+    let q = |0>
+    let flip_and_measure = mv || {
+        q.x()
+        mv q.measure()
+    }
+    print(consume_once(mv flip_and_measure))
+
+    // Quantum closure applying a gate
+    let mut q2 = |0>
+    apply_gate(|t: mut Qubit| { t.x() }, mut q2)
+    print(measure_any(mv q2))
+}

@@ -248,6 +248,7 @@ type        = path [ "<" type_arg { "," type_arg } [ "," ] ">" ] [ borrow_list ]
                                                   (* Int, Qubit, Distribution<T>, Window[r] *)
             | "ref" [ borrow_list ] type          (* shared reference, e.g. `ref[a, b] String` *)
             | "mut" [ borrow_list ] type          (* exclusive reference, e.g. `mut[self.state] Qubit` *)
+            | "impl" bounds                       (* anonymous bounded generic parameter: `impl Fn(Int) -> Int` *)
             | "(" ")"                             (* unit *)
             | "(" type "," [ type { "," type } [ "," ] ] ")"   (* tuple *)
             | "[" type ";" size "]" ;             (* array of fixed length *)
@@ -306,6 +307,9 @@ ctrl_stmt   = "ctrl" ctrl_item { "," ctrl_item } block ;
 ctrl_item   = [ "!" ] place ;
 with_stmt   = "with" block "do" block ;
 unsafe_block = "unsafe" block ;
+closure_expr = [ "mv" ] ( "||" | "|" [ closure_param { "," closure_param } [ "," ] ] "|" )
+               [ "->" type ] expr ;
+closure_param = IDENT [ ":" type ] ;
 ```
 
 `expr_no_struct` is an expression that cannot be a struct literal at its top level, so that

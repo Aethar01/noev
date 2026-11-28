@@ -39,6 +39,7 @@ module.exports = grammar({
   conflicts: ($) => [
     [$._primary, $.struct_expression],
     [$._contextual_name, $.ownership],
+    [$._contextual_name, $.closure_expression],
     // `<s| x`: a measurement test, unless a ket follows and makes it an expectation value.
     [$.measurement_test, $._observable],
     // `<bell()| x`: the same, with a preparation in the bra.
@@ -119,12 +120,17 @@ module.exports = grammar({
         optional(seq('=', field('default', $._type_argument))),
       ),
 
-    bounds: ($) => seq($.bound, repeat(seq('+', $.bound))),
+    bounds: ($) => prec.right(seq($.bound, repeat(seq('+', $.bound)))),
 
     bound: ($) =>
       seq(
         field('trait', choice(alias($.identifier, $.type_identifier), $.scoped_path)),
-        optional(seq('<', sepBy(',', choice($._type_argument, $.associated_binding)), '>')),
+        optional(
+          choice(
+            seq('<', sepBy(',', choice($._type_argument, $.associated_binding)), '>'),
+            seq('(', sepBy(',', $._type), ')', optional(seq('->', $._type))),
+          ),
+        ),
       ),
 
     associated_binding: ($) =>
@@ -280,11 +286,14 @@ module.exports = grammar({
         $.type_path,
         $.generic_type,
         $.reference_type,
+        $.impl_trait_type,
         $.extern_fn_type,
         $.unit_type,
         $.tuple_type,
         $.array_type,
       ),
+
+    impl_trait_type: ($) => prec.right(seq('impl', $.bounds)),
 
     borrow_list: ($) => seq('[', sepBy(',', $._borrow_place), ']'),
 
@@ -431,6 +440,7 @@ module.exports = grammar({
 
     _unary_like: ($) =>
       choice(
+        $.closure_expression,
         $.unary_expression,
         $.ownership_expression,
         $.adj_expression,
@@ -438,6 +448,21 @@ module.exports = grammar({
         $.preparation_test,
         $._postfix,
       ),
+
+    closure_expression: ($) =>
+      prec.right(
+        seq(
+          optional(alias('mv', $.ownership)),
+          choice('||', seq('|', sepBy(',', $.closure_parameter), '|')),
+          choice(
+            seq('->', field('return_type', $._type), field('body', $.block)),
+            field('body', $._expression),
+          ),
+        ),
+      ),
+
+    closure_parameter: ($) =>
+      seq(field('name', $.identifier), optional(seq(':', field('type', $._type)))),
 
     binary_expression: ($) => {
       const table = [

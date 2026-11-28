@@ -695,6 +695,7 @@ fn walk_expr(
         ExprKind::Binary { lhs, rhs, .. } => children.extend([lhs, rhs]),
         ExprKind::Own { place, .. } => children.push(place),
         ExprKind::Adj(call) | ExprKind::Try(call) => children.push(call),
+        ExprKind::Closure { body, .. } => children.push(body),
         ExprKind::BraTest { operand, parts, .. } => {
             children.extend(label_values(ast, parts));
             children.push(operand);
@@ -1013,7 +1014,8 @@ impl SelfFieldCollector<'_> {
             }
             ExprKind::Unary { operand, .. }
             | ExprKind::Adj(operand)
-            | ExprKind::Try(operand) => self.expr(operand, false),
+            | ExprKind::Try(operand)
+            | ExprKind::Closure { body: operand, .. } => self.expr(operand, false),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs, false);
                 self.expr(rhs, false);
@@ -1501,7 +1503,11 @@ impl BorrowInfer<'_> {
                     merge_sources(&mut out, s);
                 }
             }
-            Callee::Builtin(_) | Callee::Convert(_) | Callee::TryConvert(_) | Callee::FnPtr => {
+            Callee::Builtin(_)
+            | Callee::Convert(_)
+            | Callee::TryConvert(_)
+            | Callee::FnPtr
+            | Callee::CallFn { .. } => {
                 if let Some((_, s)) = &recv_src {
                     merge_sources(&mut out, s);
                 } else {
@@ -1954,6 +1960,15 @@ impl LivenessPass<'_> {
             | ExprKind::Own { place: base, .. }
             | ExprKind::Adj(base)
             | ExprKind::Try(base) => self.expr(base, live),
+            ExprKind::Closure { .. } => {
+                if let Some(info) = self.typed.closures.get(&id) {
+                    for cap in &info.captures {
+                        if let Some(&bit) = self.bits.get(&cap.outer) {
+                            live.insert(bit);
+                        }
+                    }
+                }
+            }
             ExprKind::Index { base, index } => {
                 self.expr(index, live);
                 self.expr(base, live);
@@ -3020,7 +3035,12 @@ impl Owner<'_> {
                 self.discarded(id, use_);
                 out
             }
-            ExprKind::Call { args, .. } => self.call(id, None, self.ast.list(args), use_),
+            ExprKind::Call { callee, args } => {
+                let receiver =
+                    matches!(self.typed.callees[id.index()], Some(Callee::CallFn { .. }))
+                        .then_some(callee);
+                self.call(id, receiver, self.ast.list(args), use_)
+            }
             ExprKind::MethodCall { receiver, args, .. } => {
                 self.call(id, Some(receiver), self.ast.list(args), use_)
             }
@@ -3215,6 +3235,137 @@ impl Owner<'_> {
                 Vec::new()
             }
             ExprKind::With { with, body } => self.with_do(with, body, use_),
+            ExprKind::Closure { .. } => self.closure_expr(id, use_),
+        }
+    }
+
+    /// Checks a closure's capture lends/moves in the outer scope, and checks the closure's
+    /// body in an isolated ownership frame (`spec/types.md` §6).
+    fn closure_expr(&mut self, id: ExprId, use_: Use) -> Carried {
+        let Some(info) = self.typed.closures.get(&id).cloned() else {
+            return Vec::new();
+        };
+        let keep = use_ != Use::Discard && self.typed.types.has_ref(self.typed.ty(id));
+        let mut carried = Vec::new();
+        // 1. Apply each capture's read / lend / move in the enclosing scope.
+        for cap in &info.captures {
+            let place = Place {
+                root: cap.outer,
+                proj: Vec::new(),
+            };
+            match cap.mode {
+                crate::check::CaptureMode::Copy => {
+                    self.report_moved(&place, cap.span);
+                    self.check_lend_conflicts(&place, false, cap.span, None);
+                }
+                crate::check::CaptureMode::Move => {
+                    if self.lin(cap.ty) != Kind::Copyable {
+                        self.move_place(&place, cap.ty, cap.span);
+                    } else {
+                        self.report_moved(&place, cap.span);
+                        self.check_lend_conflicts(&place, false, cap.span, None);
+                    }
+                }
+                crate::check::CaptureMode::Ref => {
+                    if let Some(i) = self.lend_place(&place, id, false, false, Holder::Pending) {
+                        carried.push(i);
+                    }
+                }
+                crate::check::CaptureMode::Mut => {
+                    if !self.typed.types.is_pure_quantum(self.typed.types.deref(cap.ty))
+                        && !self.is_reference(cap.outer)
+                        && !self.typed.local(cap.outer).mutable
+                    {
+                        let name = self.name(cap.outer).to_string();
+                        self.error(
+                            "N015",
+                            cap.span,
+                            format!(
+                                "`{name}` is not declared `let mut`, so this closure cannot mutate it"
+                            ),
+                        )
+                        .help = Some(format!("declare it with `let mut {name}`"));
+                    }
+                    if let Some(i) = self.lend_place(&place, id, true, false, Holder::Pending) {
+                        carried.push(i);
+                    }
+                }
+            }
+        }
+        // 2. Check the closure body in an isolated ownership frame.
+        let saved_scope = std::mem::take(&mut self.scope);
+        let saved_moved = std::mem::take(&mut self.moved);
+        let saved_lends = std::mem::take(&mut self.lends);
+        let saved_facts = std::mem::take(&mut self.facts);
+        let saved_loops = std::mem::take(&mut self.loops);
+        let saved_rev = std::mem::take(&mut self.reversible);
+        let saved_diverged = std::mem::replace(&mut self.diverged, false);
+
+        for cap in &info.captures {
+            self.declare(cap.inner, false);
+        }
+        for &p in &info.params {
+            self.declare(p, false);
+        }
+        let body_use = if self.typed.ty(info.body) == Ty::UNIT {
+            Use::Discard
+        } else {
+            Use::Value
+        };
+        let body_carried = self.expr(info.body, body_use);
+        self.release(&body_carried);
+        if !self.diverged {
+            // Only linear parameters and linear `Move` captures need consumption inside the body.
+            let body_span = self.ast.expr(info.body).span;
+            for cap in &info.captures {
+                if cap.mode == crate::check::CaptureMode::Move && self.lin(cap.ty) == Kind::Linear
+                {
+                    let place = Place {
+                        root: cap.inner,
+                        proj: Vec::new(),
+                    };
+                    if !moved_in(&self.moved, &place) && !self.locals[cap.inner.index()].zero {
+                        let name = self.name(cap.inner).to_string();
+                        self.error(
+                            "N003",
+                            body_span,
+                            format!("captured linear value `{name}` is not consumed by this closure"),
+                        );
+                    }
+                }
+            }
+            for &p in &info.params {
+                if self.lin(self.typed.local(p).ty) == Kind::Linear {
+                    let place = Place {
+                        root: p,
+                        proj: Vec::new(),
+                    };
+                    if !moved_in(&self.moved, &place) && !self.locals[p.index()].zero {
+                        let name = self.name(p).to_string();
+                        self.error(
+                            "N003",
+                            body_span,
+                            format!("`{name}` is not consumed before the closure ends"),
+                        );
+                    }
+                }
+            }
+        }
+
+        self.scope = saved_scope;
+        self.moved = saved_moved;
+        self.lends = saved_lends;
+        self.facts = saved_facts;
+        self.loops = saved_loops;
+        self.reversible = saved_rev;
+        self.diverged = saved_diverged;
+
+        self.discarded(id, use_);
+        if keep {
+            carried
+        } else {
+            self.release(&carried);
+            Vec::new()
         }
     }
 
@@ -3857,7 +4008,7 @@ impl Owner<'_> {
         let ok = match callee {
             Callee::Builtin(b) => b.reversible(),
             Callee::Convert(_) | Callee::TryConvert(_) => true,
-            Callee::Variant(..) | Callee::FnPtr => false,
+            Callee::Variant(..) | Callee::FnPtr | Callee::CallFn { .. } => false,
             Callee::Fn(f) => self.reversible_fn(f),
         };
         if !ok {
@@ -4664,6 +4815,7 @@ impl Owner<'_> {
                 (false, true, String::new())
             }
             Callee::FnPtr => (true, false, "C function pointer".to_string()),
+            Callee::CallFn { .. } => (false, false, "closure".to_string()),
             Callee::Fn(f) => (
                 self.typed.fns[f.index()].sig.is_unsafe,
                 self.reversible_fn(f),

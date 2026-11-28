@@ -6,9 +6,9 @@
 //! plus gates, a measurement test is gates, measurements and comparisons, and `discard` is
 //! `reset` then `release`, as its reference definition in `spec/std.md` says.
 
-use noev_sema::check::{Adjust, Callee, LocalId, Res};
+use noev_sema::check::{Adjust, Callee, CaptureMode, LocalId, Res};
 use noev_sema::prelude::{Builtin, Gate, StdOp};
-use noev_sema::ty::OpKind;
+use noev_sema::ty::{FnKind, OpKind};
 use noev_sema::{Circuits, Ty, TyKind, Typed, Types};
 use noev_syntax::ast::{self as ast, ExprId, ExprKind, OwnKind, StmtKind};
 use noev_syntax::state::{Label, labels};
@@ -72,20 +72,33 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
         function.sampled = circuits.fns[index].sampled();
         functions.push(function);
     }
-    // Copies of generic functions, as calls asked for them; making one can ask for more.
-    while let Some((f, args, slot)) = instances.pending.pop() {
-        let arg_names: Vec<String> = args.iter().map(|&t| types.display(t, syntax)).collect();
-        let name = format!("{}<{}>", fn_name(syntax, typed, f), arg_names.join(", "));
-        let shared = Shared {
-            types: &mut types,
-            circuits,
-            runs: &mut runs,
-            first_run,
-            instances: &mut instances,
-        };
-        let mut function = Builder::new(syntax, typed, shared, source, f, name, args).build();
-        function.sampled = circuits.fns[f.index()].sampled();
-        runs[slot] = function;
+    // Copies of generic functions and closures, as calls asked for them; making one can ask for more.
+    while !instances.pending.is_empty() || !instances.closure_pending.is_empty() {
+        while let Some((f, args, slot)) = instances.pending.pop() {
+            let arg_names: Vec<String> = args.iter().map(|&t| types.display(t, syntax)).collect();
+            let name = format!("{}<{}>", fn_name(syntax, typed, f), arg_names.join(", "));
+            let shared = Shared {
+                types: &mut types,
+                circuits,
+                runs: &mut runs,
+                first_run,
+                instances: &mut instances,
+            };
+            let mut function = Builder::new(syntax, typed, shared, source, f, name, args).build();
+            function.sampled = circuits.fns[f.index()].sampled();
+            runs[slot] = function;
+        }
+        while let Some((cid, args, call_kind, slot)) = instances.closure_pending.pop() {
+            let shared = Shared {
+                types: &mut types,
+                circuits,
+                runs: &mut runs,
+                first_run,
+                instances: &mut instances,
+            };
+            let function = Builder::build_closure(syntax, typed, shared, source, cid, call_kind, args);
+            runs[slot] = function;
+        }
     }
     functions.extend(runs);
     // Instances of generic types are named with their arguments: `Pair<Int, Bit>`.
@@ -219,13 +232,17 @@ fn stub(name: String, span: Span) -> Function {
     }
 }
 
-/// The copies of generic functions made so far, and those still to lower.
+/// The copies of generic functions and closures made so far, and those still to lower.
 #[derive(Default)]
 struct Instances {
     /// Each copy's function, by the generic function and its type arguments.
     ids: noev_syntax::FxHashMap<(ast::FnId, Vec<Ty>), FuncId>,
     /// The copies asked for and not lowered yet, with where each goes among the runs.
     pending: Vec<(ast::FnId, Vec<Ty>, usize)>,
+    /// Each closure's monomorphised function, by closure expr, enclosing generic args, and call kind.
+    closure_ids: noev_syntax::FxHashMap<(ExprId, Vec<Ty>, FnKind), FuncId>,
+    /// Closures asked for and not lowered yet.
+    closure_pending: Vec<(ExprId, Vec<Ty>, FnKind, usize)>,
 }
 
 /// One label of a ket or bra: fixed, or a computed value (`spec/types.md` §3).
@@ -264,6 +281,8 @@ struct Builder<'a> {
     current: Block,
     /// IR locals for source locals, indexed by [`LocalId::index`].
     locals: Vec<Option<Local>>,
+    /// Direct place mapping for closure-captured inner locals (`env.field_i` / `*env.field_i`).
+    capture_places: noev_syntax::FxHashMap<LocalId, Place>,
     /// `(continue, break, linear_scope_mark)` targets of enclosing loops.
     /// Enclosing loops' `(continue_target, break_target, linear_scope_mark, break_dest)`.
     loops: Vec<(Block, Block, usize, Option<Place>)>,
@@ -338,6 +357,95 @@ impl<'a> Builder<'a> {
         builder
     }
 
+    /// Lowers a closure expression `cid` into a standalone monomorphised IR [`Function`].
+    fn build_closure(
+        syntax: &'a Ast,
+        typed: &'a Typed,
+        shared: Shared<'a>,
+        source: &'a SourceMap,
+        cid: ExprId,
+        call_kind: FnKind,
+        args: Vec<Ty>,
+    ) -> Function {
+        let info = &typed.closures[&cid];
+        let owner_generics = &typed.fns[info.owner_fn.index()].generics;
+        let params = if args.is_empty() {
+            Vec::new()
+        } else {
+            owner_generics.clone()
+        };
+        let ret = shared.types.subst(info.ret, &params, &args);
+        let ret = noev_sema::check::normalize(&typed.impls, shared.types, ret);
+        let env_struct_ty = shared.types.struct_ty(info.struct_id);
+        let env_struct_ty = shared.types.subst(env_struct_ty, &params, &args);
+        let env_ty = match call_kind {
+            FnKind::Fn => shared.types.reference(false, env_struct_ty),
+            FnKind::FnMut => shared.types.reference(true, env_struct_ty),
+            FnKind::FnOnce => env_struct_ty,
+        };
+        let name = format!(
+            "{}::closure#{}",
+            fn_name(syntax, typed, info.owner_fn),
+            cid.index()
+        );
+        let mut builder = Builder::empty(syntax, typed, shared, source, name, None, ret);
+        builder.params = params;
+        builder.args = args;
+        builder.function.span = syntax.expr(cid).span;
+
+        // Parameter 0: closure environment (`ref Env`, `mut Env`, or `Env`).
+        let env_local = Local(builder.function.locals.len() as u32);
+        builder.function.locals.push(LocalDecl {
+            ty: env_ty,
+            name: Some("env".into()),
+        });
+        builder.function.params += 1;
+
+        // Parameters 1..: closure parameters.
+        for &local in &info.params {
+            builder.declare(local);
+            builder.function.params += 1;
+        }
+
+        // Map each captured inner local directly to its field inside `env_local`.
+        for (i, cap) in info.captures.iter().enumerate() {
+            let mut place = Place::local(env_local);
+            if call_kind != FnKind::FnOnce {
+                place = place.with(Proj::Deref);
+            }
+            place = place.with(Proj::Field(i as u32));
+            if matches!(cap.mode, CaptureMode::Ref | CaptureMode::Mut) {
+                place = place.with(Proj::Deref);
+            }
+            builder.capture_places.insert(cap.inner, place);
+        }
+
+        let dest = (ret != Ty::UNIT).then_some(Place::local(Local(0)));
+        builder.expr_into(info.body, dest);
+        if !builder.diverged {
+            builder.release_scope(0);
+            builder.terminate(Terminator::Return);
+        }
+        builder.function
+    }
+
+    /// Requests (or retrieves) the monomorphised IR [`FuncId`] for closure `cid`.
+    fn closure_func(&mut self, cid: ExprId, env_args: Vec<Ty>, call_kind: FnKind) -> FuncId {
+        let key = (cid, env_args.clone(), call_kind);
+        if let Some(&id) = self.instances.closure_ids.get(&key) {
+            return id;
+        }
+        let slot = self.runs.len();
+        let id = FuncId(self.first_run + slot as u32);
+        self.runs
+            .push(stub(format!("closure#{}", cid.index()), self.ast.expr(cid).span));
+        self.instances.closure_ids.insert(key, id);
+        self.instances
+            .closure_pending
+            .push((cid, env_args, call_kind, slot));
+        id
+    }
+
     /// A builder for a function returning `ret`, with no parameters yet.
     fn empty(
         syntax: &'a Ast,
@@ -374,6 +482,7 @@ impl<'a> Builder<'a> {
             },
             current: Block(0),
             locals: vec![None; typed.locals.len()],
+            capture_places: noev_syntax::FxHashMap::default(),
             loops: Vec::new(),
             linear_scope: Vec::new(),
             moved: Vec::new(),
@@ -1524,6 +1633,9 @@ impl Builder<'_> {
         match ast.expr(id).kind {
             ExprKind::Name(_) => {
                 if let Res::Local(local) = self.typed.res[id.index()] {
+                    if let Some(place) = self.capture_places.get(&local) {
+                        return place.clone();
+                    }
                     return Place::local(self.local(local));
                 }
             }
@@ -1999,6 +2111,46 @@ impl Builder<'_> {
                     self.push(Stmt::AdjEnd);
                 } else {
                     self.call(call, dest, true);
+                }
+            }
+            ExprKind::Closure { .. } => {
+                if let Some(info) = self.typed.closures.get(&id).cloned() {
+                    let mut ops = Vec::with_capacity(info.captures.len());
+                    for cap in &info.captures {
+                        let outer_place = self
+                            .capture_places
+                            .get(&cap.outer)
+                            .cloned()
+                            .unwrap_or_else(|| Place::local(self.local(cap.outer)));
+                        let op = match cap.mode {
+                            CaptureMode::Copy => Operand::Copy(outer_place),
+                            CaptureMode::Move => {
+                                let cap_ty = self.subst(cap.ty);
+                                let lin = self.types.linearity(cap_ty);
+                                if lin != noev_sema::ty::Kind::Copyable {
+                                    self.moved.push((cap.outer, Vec::new()));
+                                    Operand::Move(outer_place)
+                                } else {
+                                    Operand::Copy(outer_place)
+                                }
+                            }
+                            CaptureMode::Ref | CaptureMode::Mut => {
+                                let mutable = cap.mode == CaptureMode::Mut;
+                                let ref_ty = self.subst(cap.field_ty);
+                                let temp = self.temp(ref_ty);
+                                self.assign(
+                                    temp.clone(),
+                                    Rvalue::Ref {
+                                        mutable,
+                                        place: outer_place,
+                                    },
+                                );
+                                Operand::Copy(temp)
+                            }
+                        };
+                        ops.push(op);
+                    }
+                    self.set(&dest, Rvalue::Aggregate(ops));
                 }
             }
             ExprKind::Try(inner) => {
@@ -2720,6 +2872,68 @@ impl Builder<'_> {
                         callee: callee_op,
                         args: ops,
                         dest,
+                        next,
+                    },
+                    next,
+                );
+            }
+            Callee::CallFn { kind } => {
+                let ExprKind::Call {
+                    callee: callee_expr,
+                    ..
+                } = self.ast.expr(id).kind
+                else {
+                    unreachable!("Callee::CallFn only comes from ExprKind::Call");
+                };
+                let callee_ty = self.ty(callee_expr);
+                let base_ty = self.types.deref(callee_ty);
+                let TyKind::Struct(s) = *self.types.kind(base_ty) else {
+                    unreachable!("closure call must resolve to a concrete closure struct");
+                };
+                let def = &self.types.structs[s.index()];
+                let template = def.template.unwrap_or(s);
+                let env_args = def.args.clone();
+                let cid = self.typed.closure_by_struct[&template];
+                let func = self.closure_func(cid, env_args, kind);
+                let env_op = match kind {
+                    FnKind::FnOnce => self.operand(callee_expr),
+                    FnKind::Fn | FnKind::FnMut => {
+                        let mutable = kind == FnKind::FnMut;
+                        if let TyKind::Ref { mutable: m, .. } = *self.types.kind(callee_ty)
+                            && (m == mutable || (!mutable && m))
+                        {
+                            if m == mutable {
+                                self.operand(callee_expr)
+                            } else {
+                                let place = self.place_deref(callee_expr);
+                                let ref_ty = self.types.reference(false, base_ty);
+                                let temp = self.temp(ref_ty);
+                                self.assign(temp.clone(), Rvalue::Ref { mutable: false, place });
+                                Operand::Copy(temp)
+                            }
+                        } else {
+                            let place = self.lend_target(callee_expr);
+                            let ref_ty = self.types.reference(mutable, base_ty);
+                            let temp = self.temp(ref_ty);
+                            self.assign(temp.clone(), Rvalue::Ref { mutable, place });
+                            Operand::Copy(temp)
+                        }
+                    }
+                };
+                let mut ops = Vec::with_capacity(1 + args.len());
+                ops.push(env_op);
+                ops.extend(args.iter().map(|&a| self.operand(a)));
+                let dest = dest.unwrap_or_else(|| {
+                    let ty = self.ty(id);
+                    self.temp(ty)
+                });
+                let next = self.new_block();
+                self.terminate_into(
+                    Terminator::Call {
+                        func,
+                        args: ops,
+                        dest,
+                        adjoint,
                         next,
                     },
                     next,

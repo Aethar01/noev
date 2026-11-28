@@ -814,6 +814,7 @@ impl TargetWalker<'_> {
             ExprKind::Unary { operand, .. }
             | ExprKind::Adj(operand)
             | ExprKind::Try(operand)
+            | ExprKind::Closure { body: operand, .. }
             | ExprKind::Own { place: operand, .. }
             | ExprKind::Field { base: operand, .. }
             | ExprKind::TupleIndex { base: operand, .. } => self.expr(operand),
@@ -1109,6 +1110,7 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 ExprKind::Unary { operand, .. }
                 | ExprKind::Adj(operand)
                 | ExprKind::Try(operand)
+            | ExprKind::Closure { body: operand, .. }
                 | ExprKind::Own { place: operand, .. }
                 | ExprKind::Field { base: operand, .. }
                 | ExprKind::TupleIndex { base: operand, .. } => stack_exprs.push(operand),

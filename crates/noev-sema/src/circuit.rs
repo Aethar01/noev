@@ -666,6 +666,7 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                 }
                 ExprKind::Own { place, .. } => push(place),
                 ExprKind::Adj(call) | ExprKind::Try(call) => push(call),
+                ExprKind::Closure { body, .. } => push(body),
                 ExprKind::BraTest { operand, parts, .. } => {
                     crate::ownership::label_values(ast, parts).for_each(&mut push);
                     push(operand);
@@ -1286,6 +1287,7 @@ impl<'a> Walker<'a> {
                 }
                 tainted
             }
+            ExprKind::Closure { .. } => false,
             // A separate run: its results are known before this run continues.
             ExprKind::Sample { shots, .. } => {
                 if self.expr(shots, before) && before {
@@ -1527,6 +1529,14 @@ impl<'a> Walker<'a> {
                     && before
                 {
                     self.violate(ast.expr(arg).span, "passed to a foreign function pointer");
+                }
+                any
+            }
+            Some(Callee::CallFn { .. }) => {
+                if let Some(&(arg, _)) = tainted_args.iter().find(|&&(_, t)| t)
+                    && before
+                {
+                    self.violate(ast.expr(arg).span, "passed to a closure");
                 }
                 any
             }

@@ -1181,6 +1181,41 @@ impl Parser<'_> {
                 }
             }
             self.close_angle();
+        } else if self.eat(LParen) {
+            // Function-trait shorthand: `Fn(A, B) -> R` desugars to `Fn<(A, B), Output = R>`.
+            let args_start = self.prev_span();
+            let tuple_mark = self.ast.mark::<TypeId>();
+            while !matches!(self.kind(), RParen | Eof) {
+                let ty = self.ty();
+                self.ast.push_to(ty);
+                if !self.eat(Comma) {
+                    break;
+                }
+            }
+            self.expect(RParen, "`)`");
+            let params = self.ast.finish(tuple_mark);
+            let args_ty = self.ast.push_type(TypeExpr {
+                kind: if params.is_empty() {
+                    TypeKind::Unit
+                } else {
+                    TypeKind::Tuple(params)
+                },
+                span: args_start.to(self.prev_span()),
+            });
+            self.ast.push_to(BoundArg::Type(args_ty));
+            let ret_ty = if self.eat(Arrow) {
+                self.ty()
+            } else {
+                self.ast.push_type(TypeExpr {
+                    kind: TypeKind::Unit,
+                    span: self.prev_span(),
+                })
+            };
+            let output_name = self.ast.symbols.intern("Output");
+            self.ast.push_to(BoundArg::Assoc {
+                name: output_name,
+                ty: ret_ty,
+            });
         }
         Bound {
             path,
@@ -1307,6 +1342,11 @@ impl Parser<'_> {
                 };
                 self.expect(RBracket, "`]`");
                 TypeKind::Array { elem, len }
+            }
+            Impl => {
+                self.bump();
+                let bounds = self.bounds();
+                TypeKind::ImplTrait(bounds)
             }
             Extern => {
                 self.bump();
@@ -1874,6 +1914,11 @@ impl Parser<'_> {
                 let operand = self.unary();
                 self.push(ExprKind::Unary { op, operand }, start)
             }
+            Ident if self.nth_is_word(0, "mv") && matches!(self.nth(1).kind, Pipe | OrOr) => {
+                self.bump();
+                self.closure(true, start)
+            }
+            Pipe | OrOr => self.closure(false, start),
             Ident if self.nth_is_word(0, "mv") && self.nth_starts_place(1) => self.own(OwnKind::Mv),
             Ref if self.nth_starts_place(1) => self.own(OwnKind::Ref),
             Mut if self.nth_starts_place(1) => self.own(OwnKind::Mut),
@@ -1980,6 +2025,15 @@ impl Parser<'_> {
                     },
                     start,
                 );
+            } else if self.at(TokenKind::LParen) {
+                let args = self.args();
+                receiver = self.push(
+                    ExprKind::Call {
+                        callee: receiver,
+                        args,
+                    },
+                    start,
+                );
             } else if self.eat(TokenKind::Question) {
                 receiver = self.push(ExprKind::Try(receiver), start);
             } else {
@@ -1987,6 +2041,48 @@ impl Parser<'_> {
             }
         }
         receiver
+    }
+
+    /// `[mv] |x, y: Int| [-> R] body` or `[mv] || [-> R] body`.
+    fn closure(&mut self, is_move: bool, start: Span) -> ExprId {
+        use TokenKind::*;
+        let mark = self.ast.mark::<ClosureParam>();
+        if !self.eat(OrOr) {
+            self.expect(Pipe, "`|`");
+            while !matches!(self.kind(), Pipe | Eof) {
+                let pstart = self.span();
+                let (name, name_span) = self.name("a parameter name");
+                let ty = self.eat(Colon).then(|| self.ty());
+                self.ast.push_to(ClosureParam {
+                    name,
+                    name_span,
+                    ty,
+                    span: pstart.to(self.prev_span()),
+                });
+                if !self.eat(Comma) {
+                    break;
+                }
+            }
+            self.expect(Pipe, "`|`");
+        }
+        let params = self.ast.finish(mark);
+        let ret = self.eat(Arrow).then(|| self.ty());
+        let body = if self.at(LBrace) {
+            let bs = self.span();
+            let b = self.block();
+            self.push(ExprKind::Block(b), bs)
+        } else {
+            self.expr()
+        };
+        self.push(
+            ExprKind::Closure {
+                is_move,
+                params,
+                ret,
+                body,
+            },
+            start,
+        )
     }
 
     fn tuple_index(&mut self) -> u32 {

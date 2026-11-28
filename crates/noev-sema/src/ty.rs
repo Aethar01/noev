@@ -3,6 +3,18 @@
 use noev_syntax::ast::BinaryOp;
 use noev_syntax::{Ast, FxHashMap, Span, Symbol};
 
+/// Which function trait a closure or `Fn*` call uses (`spec/types.md` §6), ordered from
+/// weakest (`FnOnce`) to strongest (`Fn`): `Fn` implies `FnMut` implies `FnOnce`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FnKind {
+    /// Callable once by value (`mv self`).
+    FnOnce = 0,
+    /// Callable repeatedly by exclusive reference (`mut self`).
+    FnMut = 1,
+    /// Callable repeatedly by shared reference (`ref self`).
+    Fn = 2,
+}
+
 /// What an operator trait in `std::ops` or `std::cmp` stands for (`spec/types.md` §6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpKind {
@@ -362,6 +374,8 @@ pub struct Types {
     /// `std::convert::From`, by its position in the checker's table of traits, once a
     /// program uses it.
     pub from_trait: Option<u32>,
+    /// Prelude function traits `[FnOnce, FnMut, Fn]`, indexed by [`FnKind`] as `usize`.
+    pub fn_traits: [Option<u32>; 3],
 }
 
 macro_rules! basic {
@@ -388,6 +402,7 @@ macro_rules! basic {
                     measure: None,
                     ops: [None; OPS.len()],
                     from_trait: None,
+                    fn_traits: [None; 3],
                 }
             }
         }
@@ -1500,6 +1515,19 @@ impl Types {
                 };
                 (self.builtin_binary(op, self_ty, rhs) == Some(self_ty)).then_some(Ty::UNIT)
             }
+        }
+    }
+
+    /// Which [`FnKind`] trait `trait_index` is, if it is `FnOnce`, `FnMut`, or `Fn`.
+    pub fn fn_trait_kind(&self, trait_index: u32) -> Option<FnKind> {
+        if self.fn_traits[FnKind::FnOnce as usize] == Some(trait_index) {
+            Some(FnKind::FnOnce)
+        } else if self.fn_traits[FnKind::FnMut as usize] == Some(trait_index) {
+            Some(FnKind::FnMut)
+        } else if self.fn_traits[FnKind::Fn as usize] == Some(trait_index) {
+            Some(FnKind::Fn)
+        } else {
+            None
         }
     }
 

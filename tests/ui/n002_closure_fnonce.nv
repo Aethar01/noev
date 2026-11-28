@@ -1,0 +1,9 @@
+fn main() {
+    let q = |0>
+    let f = mv || {
+        q.x()
+        mv q.measure()
+    }
+    let _ = mv f()
+    let _ = mv f() //~ N002
+}

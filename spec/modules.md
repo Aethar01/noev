@@ -147,7 +147,7 @@ The prelude holds what almost every program uses, as Rust's does:
   observables, maths;
 - `discard`, `Basis` and `measure_in`, `print` and `eprint` ([std.md](std.md));
 - the built-in types (`Vec<T>` included) and `Option` and `Result` with their variants ([types.md](types.md));
-- `Copy` and `Measure` ([types.md](types.md) §6).
+- `Copy`, `Measure`, `Fn`, `FnMut` and `FnOnce` ([types.md](types.md) §6).
 
 The other standard-library items live in modules of their own:
 

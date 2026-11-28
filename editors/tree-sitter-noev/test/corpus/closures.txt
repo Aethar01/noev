@@ -1,0 +1,82 @@
+==================
+Closures and impl Trait
+==================
+
+fn apply(f: impl Fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+fn main() {
+    let add = |a: Int, b: Int| -> Int { a + b }
+    let inc = |x| x + 1
+    let zero = || 0
+    let moved = mv |q| q
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (impl_trait_type
+          (bounds
+            (bound
+              trait: (type_identifier)
+              (type_path
+                (type_identifier))
+              (type_path
+                (type_identifier))))))
+      (parameter
+        name: (identifier)
+        type: (type_path
+          (type_identifier))))
+    return_type: (type_path
+      (type_identifier))
+    body: (block
+      (call_expression
+        function: (identifier)
+        arguments: (arguments
+          (identifier)))))
+  (function_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block
+      (let_declaration
+        pattern: (identifier)
+        value: (closure_expression
+          (closure_parameter
+            name: (identifier)
+            type: (type_path
+              (type_identifier)))
+          (closure_parameter
+            name: (identifier)
+            type: (type_path
+              (type_identifier)))
+          return_type: (type_path
+            (type_identifier))
+          body: (block
+            (binary_expression
+              left: (identifier)
+              right: (identifier)))))
+      (let_declaration
+        pattern: (identifier)
+        value: (closure_expression
+          (closure_parameter
+            name: (identifier))
+          body: (binary_expression
+            left: (identifier)
+            right: (integer))))
+      (let_declaration
+        pattern: (identifier)
+        value: (closure_expression
+          body: (integer)))
+      (let_declaration
+        pattern: (identifier)
+        value: (closure_expression
+          (ownership)
+          (closure_parameter
+            name: (identifier))
+          body: (identifier))))))

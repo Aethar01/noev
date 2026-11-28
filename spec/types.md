@@ -612,10 +612,49 @@ found once, on the generic body, and a run that calls a trait's function not dec
 `rev fn` through a bound runs shot by shot, since what its `impl`s do is not looked at
 there; a `rev` one cannot measure, so it keeps a run a circuit.)
 
+### `impl Trait` and closures
+
+A function parameter type written `impl Bound` (or `impl A + B`) is shorthand for an
+anonymous generic type parameter with those bounds:
+
+```noev
+fn apply(f: impl Fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+```
+
+The prelude provides three function traits, ordered by how they use captured state:
+
+- **`Fn(A, B) -> R`**: callable repeatedly by shared reference (`ref self`); satisfies `FnMut`, `FnOnce`, and `Copy` (cannot own linear values, so it can be copied and dropped freely).
+- **`FnMut(A, B) -> R`**: callable repeatedly by exclusive reference (`mut self`); satisfies `FnOnce` and is affine (cannot own linear values, so it can be dropped freely).
+- **`FnOnce(A, B) -> R`**: callable at least once by value (`mv self`); may own linear values such as `Qubit`.
+
+Omitting `-> R` means `-> ()` (e.g. `impl FnMut(mut Qubit)`).
+
+**Closures** are anonymous functions written `|params| expr`, `|params| -> Ret { … }`,
+`|| expr` (no parameters), or `mv |params| expr` (force moving captured variables into the
+closure):
+
+```noev
+let offset = 10
+let add = |x: Int| x + offset       // captures `offset` by copy; implements Fn(Int) -> Int
+let y = apply(|x| x * 2, 21)        // parameter type `Int` inferred from `apply`'s bound
+```
+
+Each closure has its own anonymous struct type holding its captured environment, and is
+monomorphised with zero runtime overhead:
+
+- Outer copyable variables read inside a closure are captured by copy (`Fn`, `Copy`).
+- Outer variables mutated inside a closure are captured by `mut` (`FnMut`, affine).
+- Outer non-copyable variables only read are captured by `ref` (`Fn`).
+- Variables moved into a closure (by `mv |…|` or moving a linear/affine variable inside the
+  body) are owned by the closure; if a moved linear value is consumed when the closure runs,
+  the closure is linear and implements only `FnOnce` (calling it requires `mv f(…)`, calling
+  it twice is N002, and dropping it uncalled is N003).
+
 ### Not yet
 
-`impl Trait` arguments;
-closures; the quantum interfaces `Oracle`, `Ansatz` and `Observable` in the standard library.
+The quantum interfaces `Oracle`, `Ansatz` and `Observable` in the standard library.
 
 ## 7. Printing and formatting
 

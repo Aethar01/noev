@@ -225,6 +225,7 @@ pools! {
     assoc_types: AssocType,
     borrow_places: BorrowPlace,
     ctrl_controls: CtrlControl,
+    closure_params: ClosureParam,
 }
 
 /// The variants of `Option` and `Result`, named without their enum: alone, each is a path
@@ -416,6 +417,19 @@ pub struct BackendError {
 pub trait Backend {
     fn target(ref self) -> Target
     fn run(mut self, circuit: ref Circuit, shots: Int) -> Result<Shots, BackendError>
+}
+";
+
+/// The prelude's function traits (`spec/types.md` §6): `FnOnce`, `FnMut`, `Fn`.
+const STD_FN: &str = "
+pub trait FnOnce<Args> {
+    type Output
+}
+pub trait FnMut<Args> {
+    type Output
+}
+pub trait Fn<Args> {
+    type Output
 }
 ";
 
@@ -648,8 +662,15 @@ impl Ast {
         let ops = named("ops");
         let cmp = named("cmp");
         let convert = named("convert") || named("From");
+        let fn_traits = named("Fn")
+            || named("FnMut")
+            || named("FnOnce")
+            || self
+                .exprs
+                .iter()
+                .any(|e| matches!(e.kind, ExprKind::Closure { .. }));
         let backend = named("backend");
-        if self.std.is_none() && (named("std") || measure || convert) {
+        if self.std.is_none() && (named("std") || measure || convert || fn_traits) {
             let std = self.add_package("std");
             let root = self.package(std).root;
             for name in STD_MODULES {
@@ -671,9 +692,16 @@ impl Ast {
                 let module = self.add_module(root, "backend");
                 self.std_module(module, STD_BACKEND);
             }
+            if fn_traits {
+                self.std_module(root, STD_FN);
+            }
             if measure {
                 let item = self.measure_trait();
+                let existing = self.list(self.module(root).items).to_vec();
                 let mark = self.mark::<ItemId>();
+                for i in existing {
+                    self.push_to(i);
+                }
                 self.push_to(item);
                 let items = self.finish(mark);
                 self.set_items(root, items);
@@ -1051,6 +1079,30 @@ pub enum ExprKind {
     },
     /// `unsafe { … }`.
     Unsafe(BlockId),
+    /// `[mv] |params| [-> ret] body` or `[mv] || [-> ret] body`: a closure (`spec/types.md` §6).
+    Closure {
+        /// Whether prefixed with `mv` to move captured outer variables into the closure.
+        is_move: bool,
+        /// The closure's parameters.
+        params: List<ClosureParam>,
+        /// Optional explicit return type.
+        ret: Option<TypeId>,
+        /// The closure's body expression.
+        body: ExprId,
+    },
+}
+
+/// One parameter of a closure: `x` or `x: Type`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosureParam {
+    /// Parameter name.
+    pub name: Symbol,
+    /// Span of the name.
+    pub name_span: Span,
+    /// Optional explicit type annotation.
+    pub ty: Option<TypeId>,
+    /// Full parameter span.
+    pub span: Span,
 }
 
 /// One control place in a `ctrl` block: `a` (control on \|1⟩) or `!a` (control on \|0⟩).
@@ -1479,6 +1531,8 @@ pub enum TypeKind {
         /// The return type, if not `()`.
         ret: Option<TypeId>,
     },
+    /// `impl Bound + …`: anonymous bounded generic type parameter (`spec/types.md` §6).
+    ImplTrait(List<Bound>),
 }
 
 /// An array's length: a number, a size parameter, or a sum of them.

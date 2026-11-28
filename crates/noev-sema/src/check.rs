@@ -87,6 +87,11 @@ pub enum Callee {
     Fn(FnId),
     /// A value of type `extern "C" fn(…) -> …` called indirectly (`spec/interop.md` §3).
     FnPtr,
+    /// Calling a closure directly or through an `Fn` / `FnMut` / `FnOnce` trait bound.
+    CallFn {
+        /// Which function trait is invoked (`Fn`, `FnMut`, or `FnOnce`).
+        kind: crate::ty::FnKind,
+    },
     /// A built-in.
     Builtin(Builtin),
     /// A conversion, such as `Float(n)`.
@@ -328,6 +333,59 @@ pub struct FnInfo {
     pub return_borrows: Option<Vec<BorrowSource>>,
 }
 
+/// How a closure captures an outer local variable (`spec/types.md` §6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// Copied by value into the closure environment (copyable, read-only).
+    Copy,
+    /// Borrowed by shared reference (`ref T`) in the closure environment.
+    Ref,
+    /// Borrowed by exclusive reference (`mut T`) in the closure environment.
+    Mut,
+    /// Moved by value into the closure environment (`mv |…|` or consumed in body).
+    Move,
+}
+
+/// One captured outer variable of a closure.
+#[derive(Clone, Copy, Debug)]
+pub struct Capture {
+    /// The outer local variable being captured.
+    pub outer: LocalId,
+    /// The synthetic inner local inside the closure body.
+    pub inner: LocalId,
+    /// How it is captured.
+    pub mode: CaptureMode,
+    /// The original type of the outer variable (before wrapping in `ref`/`mut` for the env struct).
+    pub ty: Ty,
+    /// The field type stored in the closure's environment struct.
+    pub field_ty: Ty,
+    /// Where the variable was first referenced in the closure.
+    pub span: Span,
+}
+
+/// Type and capture metadata for a closure expression (`ExprKind::Closure`).
+#[derive(Clone, Debug)]
+pub struct ClosureInfo {
+    /// Synthetic struct holding the captured environment.
+    pub struct_id: StructId,
+    /// Highest function trait this closure implements (`Fn`, `FnMut`, or `FnOnce`).
+    pub kind: crate::ty::FnKind,
+    /// Captured outer locals (in order of fields in `struct_id`).
+    pub captures: Vec<Capture>,
+    /// Closure parameter locals.
+    pub params: Vec<LocalId>,
+    /// Closure parameter types.
+    pub param_tys: Vec<Ty>,
+    /// Closure return type.
+    pub ret: Ty,
+    /// Whether the closure was written with `mv |…|`.
+    pub is_move: bool,
+    /// The closure body expression.
+    pub body: ExprId,
+    /// The enclosing function whose generic parameters are in scope.
+    pub owner_fn: FnId,
+}
+
 /// Everything the type checker learned about a program.
 #[derive(Debug, Default)]
 pub struct Typed {
@@ -383,6 +441,10 @@ pub struct Typed {
     /// writes none and is not visible to other packages (`spec/types.md` §6), with that
     /// function.
     pub inferable: FxHashMap<Ty, FnId>,
+    /// Closure expressions, by their [`ExprId`].
+    pub closures: FxHashMap<ExprId, ClosureInfo>,
+    /// Maps each closure's synthetic environment [`StructId`] back to its closure [`ExprId`].
+    pub closure_by_struct: FxHashMap<StructId, ExprId>,
     /// Types given to a parameter declared `Copy` that are copyable only if inferable
     /// parameters in them are: checked with the other inferred `Copy` bounds, by the
     /// ownership checker.
@@ -612,6 +674,10 @@ pub fn check(ast: &Ast) -> (Typed, Vec<Diagnostic>) {
         impl_assoc: Vec::new(),
         return_borrows: None,
         pending_borrows: Vec::new(),
+        allow_impl_trait: false,
+        impl_trait_counter: 0,
+        current_fn: None,
+        closure_stack: Vec::new(),
     };
     checker.collect();
     checker.check_bodies();
@@ -700,6 +766,22 @@ struct Checker<'a> {
     /// Raw return-type borrow annotations collected per function, resolved once every struct's
     /// fields and generic instances are filled.
     pending_borrows: Vec<(FnId, Vec<RawBorrow>)>,
+    /// Whether `impl Trait` is allowed in the type currently being resolved (function params).
+    allow_impl_trait: bool,
+    /// Counter for synthetic `impl Trait` type parameter names.
+    impl_trait_counter: u32,
+    /// Function whose body is currently being checked.
+    current_fn: Option<FnId>,
+    /// Active enclosing closures for variable capture tracking.
+    closure_stack: Vec<ClosureCtx>,
+}
+
+/// Capture state while checking a closure body.
+struct ClosureCtx {
+    /// Index in `Checker::scope` where this closure's own locals begin.
+    scope_mark: usize,
+    /// Outer locals captured so far: `(outer, inner, ty, span)`.
+    captures: Vec<(LocalId, LocalId, Ty, Span)>,
 }
 
 /// A raw borrow annotation collected while resolving a function's return type.
@@ -839,6 +921,14 @@ impl<'a> Checker<'a> {
                 && ast.name(name) == "From"
             {
                 self.t.types.from_trait = Some(id.0);
+            }
+            if Some(ast.module(self.module).package) == ast.std_package() {
+                match ast.name(name) {
+                    "FnOnce" => self.t.types.fn_traits[crate::ty::FnKind::FnOnce as usize] = Some(id.0),
+                    "FnMut" => self.t.types.fn_traits[crate::ty::FnKind::FnMut as usize] = Some(id.0),
+                    "Fn" => self.t.types.fn_traits[crate::ty::FnKind::Fn as usize] = Some(id.0),
+                    _ => {}
+                }
             }
             for &f in ast.list(fns) {
                 self.t.fn_traits.insert(f, id);
@@ -1552,7 +1642,8 @@ impl<'a> Checker<'a> {
     ) -> DeclaredParams {
         let ast = self.ast;
         let is_copy = |bound: &Bound| {
-            matches!(ast.list(bound.path), [n] if ast.name(*n) == "Copy") && bound.args.is_empty()
+            matches!(ast.list(bound.path), [n] if matches!(ast.name(*n), "Copy" | "Fn"))
+                && (ast.name(ast.list(bound.path)[0]) == "Fn" || bound.args.is_empty())
         };
         let mut params = Vec::new();
         let mut typed = Vec::new();
@@ -1702,6 +1793,38 @@ impl<'a> Checker<'a> {
         if let Some(&fixed) = self.param_assoc.get(&key) {
             return fixed;
         }
+        // `Fn` / `FnMut` / `FnOnce` associated `Output`: closures resolve directly, and a
+        // stronger bound (`Fn`) satisfies weaker ones (`FnMut`, `FnOnce`).
+        if let Some(needed) = self.t.types.fn_trait_kind(trait_index)
+            && self.name(name) == "Output"
+        {
+            if let Some(s) = self.struct_of(base) {
+                let template = self.t.types.structs[s.index()].template.unwrap_or(s);
+                if let Some(&cid) = self.t.closure_by_struct.get(&template) {
+                    let info = &self.t.closures[&cid];
+                    let ret = info.ret;
+                    let from = self.t.types.structs[template.index()].args.clone();
+                    let to = self.t.types.structs[s.index()].args.clone();
+                    if !from.is_empty() && from != to {
+                        return self.t.types.subst(ret, &from, &to);
+                    }
+                    return ret;
+                }
+            }
+            for k in [
+                crate::ty::FnKind::Fn,
+                crate::ty::FnKind::FnMut,
+                crate::ty::FnKind::FnOnce,
+            ] {
+                if k >= needed
+                    && let Some(tid) = self.t.types.fn_traits[k as usize]
+                    && let Some(&fixed) =
+                        self.param_assoc.get(&(base, TraitId(tid), key.2.clone(), name))
+                {
+                    return fixed;
+                }
+            }
+        }
         // The latest first: in an `impl`'s own signatures, `Self::Output` is its own.
         let found = self
             .impl_assoc
@@ -1825,10 +1948,15 @@ impl<'a> Checker<'a> {
                     .inferred
                     .get(&ty)
                     .is_some_and(|b| b.iter().any(|&(t, _)| t == trait_id));
+            let needed_fn = types.fn_trait_kind(trait_id.0);
             return inferred
                 || self.param_bounds.get(&ty).is_some_and(|bounds| {
                     bounds.iter().any(|(t, given)| {
-                        *t == trait_id
+                        let trait_matches = *t == trait_id
+                            || needed_fn.is_some_and(|nk| {
+                                types.fn_trait_kind(t.0).is_some_and(|bk| bk >= nk)
+                            });
+                        trait_matches
                             && args.is_none_or(|args| {
                                 args.len() == given.len()
                                     && args
@@ -1838,6 +1966,49 @@ impl<'a> Checker<'a> {
                             })
                     })
                 });
+        }
+        // Closures implement `FnOnce` (always), `FnMut` (if >= FnMut), and `Fn` (if == Fn).
+        if let Some(needed) = types.fn_trait_kind(trait_id.0)
+            && let TyKind::Struct(s) = *types.kind(ty)
+        {
+            let template = types.structs[s.index()].template.unwrap_or(s);
+            if let Some(&cid) = self.t.closure_by_struct.get(&template) {
+                let info = &self.t.closures[&cid];
+                if info.kind < needed {
+                    return false;
+                }
+                let Some(args) = args else {
+                    return true;
+                };
+                let [want_args] = *args else {
+                    return false;
+                };
+                if types.is_wildcard(want_args) {
+                    return true;
+                }
+                let want_elems: &[Ty] = match types.kind(want_args) {
+                    TyKind::Unit => &[],
+                    TyKind::Tuple(elems) => elems,
+                    _ => return false,
+                };
+                if want_elems.len() != info.param_tys.len() {
+                    return false;
+                }
+                // Check concrete params (accounting for generic struct substitution).
+                let from = &types.structs[template.index()].args;
+                let to = &types.structs[s.index()].args;
+                return want_elems.iter().zip(&info.param_tys).all(|(&w, &p)| {
+                    if types.is_wildcard(w) || types.is_wildcard(p) {
+                        return true;
+                    }
+                    let actual = if let Some(pos) = from.iter().position(|&f| f == p) {
+                        to.get(pos).copied().unwrap_or(p)
+                    } else {
+                        p
+                    };
+                    w == actual
+                });
+            }
         }
         // Built-in types implement `std::ops` by their built-in operators, and
         // `std::convert::From` by their built-in lossless conversions.
@@ -2000,12 +2171,14 @@ impl<'a> Checker<'a> {
             }
         }
         self.type_params.extend(own);
+        let prev_impl = std::mem::replace(&mut self.allow_impl_trait, true);
         let params = self
             .ast
             .list(decl.params)
             .iter()
             .map(|p| self.resolve_type(p.ty))
             .collect();
+        self.allow_impl_trait = prev_impl;
         self.return_borrows = Some(Vec::new());
         let ret = decl.ret.map_or(Ty::UNIT, |ty| self.resolve_type(ty));
         let raw_borrows = self.return_borrows.take().unwrap_or_default();
@@ -2723,6 +2896,51 @@ impl<'a> Checker<'a> {
                 let ret = ret.map_or(Ty::UNIT, |t| self.resolve_type(t));
                 self.t.types.extern_c_fn(params, ret)
             }
+            TypeKind::ImplTrait(bounds) => {
+                if !self.allow_impl_trait {
+                    self.error(
+                        node.span,
+                        "`impl Trait` is only allowed in function parameter types",
+                    );
+                    return Ty::ERROR;
+                }
+                let is_copy = ast.list(bounds).iter().any(|b| {
+                    matches!(ast.list(b.path), [n] if matches!(ast.name(*n), "Copy" | "Fn"))
+                        && (ast.name(ast.list(b.path)[0]) == "Fn" || b.args.is_empty())
+                });
+                let idx = self.impl_trait_counter;
+                self.impl_trait_counter += 1;
+                // Reuse the first bound's trait name (or fallback symbol) for readable diagnostics.
+                let synth_name = ast
+                    .list(bounds)
+                    .first()
+                    .and_then(|b| ast.list(b.path).last().copied())
+                    .unwrap_or_else(|| ast.function(FnId::from_index(0)).name);
+                let _ = idx;
+                let ty = self.t.types.param(synth_name, is_copy);
+                let mut resolved_bounds = Vec::new();
+                for bound in ast.list(bounds) {
+                    if matches!(ast.list(bound.path), [n] if ast.name(*n) == "Copy")
+                        && bound.args.is_empty()
+                    {
+                        continue;
+                    }
+                    if let Some((trait_id, args)) = self.bound_trait(bound, ty) {
+                        for (assoc_name, assoc_ty) in self.bound_assoc(bound, trait_id) {
+                            self.param_assoc
+                                .insert((ty, trait_id, args.clone(), assoc_name), assoc_ty);
+                        }
+                        if !resolved_bounds.contains(&(trait_id, args.clone())) {
+                            resolved_bounds.push((trait_id, args));
+                        }
+                    }
+                }
+                if !resolved_bounds.is_empty() {
+                    self.param_bounds.insert(ty, resolved_bounds);
+                }
+                self.type_params.push((synth_name, ty));
+                ty
+            }
             TypeKind::Generic { path, args } => {
                 let args: Vec<Ty> = ast
                     .list(args)
@@ -2878,6 +3096,7 @@ impl<'a> Checker<'a> {
         for (index, decl) in ast.all_fns().iter().enumerate() {
             let f = FnId::from_index(index);
             let Some(body) = decl.body else { continue };
+            self.current_fn = Some(f);
             self.module = self.t.fn_modules[f.index()];
             self.type_params = self.fn_type_params(f);
             let info = self.t.fns[index].clone();
@@ -2956,12 +3175,45 @@ impl<'a> Checker<'a> {
         id
     }
 
-    fn lookup(&self, name: Symbol) -> Option<LocalId> {
-        self.scope
+    /// Looks up a local variable by `name`, automatically recording captures when crossing
+    /// one or more active closure boundaries.
+    fn lookup(&mut self, name: Symbol, span: Span) -> Option<LocalId> {
+        let pos = self.scope.iter().rposition(|&(n, _)| n == name)?;
+        let mut local = self.scope[pos].1;
+        if self.closure_stack.is_empty() {
+            return Some(local);
+        }
+        // Find the outermost active closure whose scope starts after `pos`.
+        let first_crossed = self
+            .closure_stack
             .iter()
-            .rev()
-            .find(|(n, _)| *n == name)
-            .map(|&(_, id)| id)
+            .position(|ctx| pos < ctx.scope_mark);
+        let Some(start_idx) = first_crossed else {
+            return Some(local);
+        };
+        for depth in start_idx..self.closure_stack.len() {
+            if let Some(&(_, inner, _, _)) = self.closure_stack[depth]
+                .captures
+                .iter()
+                .find(|&&(outer, ..)| outer == local)
+            {
+                local = inner;
+                continue;
+            }
+            let outer_info = self.t.locals[local.index()];
+            let inner = LocalId(self.t.locals.len() as u32);
+            self.t.locals.push(Local {
+                name: outer_info.name,
+                ty: outer_info.ty,
+                mutable: outer_info.mutable,
+                span,
+            });
+            self.closure_stack[depth]
+                .captures
+                .push((local, inner, outer_info.ty, span));
+            local = inner;
+        }
+        Some(local)
     }
 
     /// Checks a block. Its type is its tail expression's, `()` without one, or `Never` if it
@@ -3817,6 +4069,12 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Try(inner) => self.try_expr(inner, expr.span),
+            ExprKind::Closure {
+                is_move,
+                params,
+                ret,
+                body,
+            } => self.closure_expr(id, is_move, params, ret, body, expect, expr.span),
             ExprKind::BraTest {
                 qubits,
                 parts,
@@ -4110,7 +4368,7 @@ impl<'a> Checker<'a> {
     }
 
     fn name_expr(&mut self, id: ExprId, name: Symbol, span: Span) -> Ty {
-        if let Some(local) = self.lookup(name) {
+        if let Some(local) = self.lookup(name, span) {
             self.t.res[id.index()] = Res::Local(local);
             return self.t.local(local).ty;
         }
@@ -5101,7 +5359,7 @@ impl<'a> Checker<'a> {
                 Some(value) => {
                     self.expr(value, Expect::Ty(field_ty));
                 }
-                None => match self.lookup(init.name) {
+                None => match self.lookup(init.name, init.span) {
                     Some(local) => {
                         let ty = self.t.local(local).ty;
                         let inferred = !self.inference.is_empty() && self.bind_param(field_ty, ty);
@@ -5575,7 +5833,7 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Ty {
         let callee_expr = *self.ast.expr(callee);
-        if let Some(local) = self.lookup(name) {
+        if let Some(local) = self.lookup(name, callee_expr.span) {
             self.t.res[callee.index()] = Res::Local(local);
             let local_ty = self.t.local(local).ty;
             self.t.expr_types[callee.index()] = local_ty;
@@ -5589,6 +5847,9 @@ impl<'a> Checker<'a> {
                 };
                 self.t.callees[id.index()] = Some(Callee::FnPtr);
                 return self.check_args(&sig, None, args, span);
+            }
+            if let Some(ret) = self.call_fn_value(id, local_ty, args, span) {
+                return ret;
             }
             let message = format!("`{}` is a variable, not a function", self.name(name));
             self.error(callee_expr.span, message);
@@ -5861,6 +6122,9 @@ impl<'a> Checker<'a> {
                     };
                     self.t.callees[id.index()] = Some(Callee::FnPtr);
                     return self.check_args(&sig, None, args, span);
+                }
+                if let Some(ret) = self.call_fn_value(id, ty, args, span) {
+                    return ret;
                 }
                 self.error(callee_expr.span, "only functions can be called");
                 self.skip_args(args)
@@ -7393,6 +7657,488 @@ impl<'a> Checker<'a> {
             return Ty::ERROR;
         };
         self.t.types.sized_array(elem_a, total)
+    }
+
+    /// Extracts `(param_tys, ret_ty)` expected of a closure from `expect` (when passed to a
+    /// parameter bounded by `Fn`, `FnMut`, or `FnOnce`).
+    fn expected_fn_sig(&mut self, expect: Expect) -> Option<(Vec<Ty>, Option<Ty>)> {
+        let want = self.t.types.deref(expect.ty()?);
+        let bounds = self.param_bounds.get(&want)?.clone();
+        for (tid, args) in bounds {
+            if self.t.types.fn_trait_kind(tid.0).is_some()
+                && let [args_tuple] = args.as_slice()
+            {
+                let args_tuple = self.known(*args_tuple);
+                let param_tys = match self.t.types.kind(args_tuple).clone() {
+                    TyKind::Unit => Vec::new(),
+                    TyKind::Tuple(elems) => elems.into_vec(),
+                    _ => continue,
+                };
+                let ret_ty = self
+                    .param_assoc
+                    .iter()
+                    .find(|((p, t, a, n), _)| {
+                        *p == want && *t == tid && *a == args && self.name(*n) == "Output"
+                    })
+                    .map(|(_, &ty)| ty)
+                    .map(|ty| self.known(ty));
+                return Some((param_tys, ret_ty));
+            }
+        }
+        None
+    }
+
+    /// Checks a closure expression `[mv] |params| [-> ret] body` (`spec/types.md` §6).
+    #[allow(clippy::too_many_arguments)]
+    fn closure_expr(
+        &mut self,
+        id: ExprId,
+        is_move: bool,
+        params: List<ClosureParam>,
+        ret: Option<TypeId>,
+        body: ExprId,
+        expect: Expect,
+        span: Span,
+    ) -> Ty {
+        let expected_sig = self.expected_fn_sig(expect);
+        let param_list = self.ast.list(params).to_vec();
+        let mut param_tys = Vec::with_capacity(param_list.len());
+        let mut param_locals = Vec::with_capacity(param_list.len());
+
+        let scope_mark = self.scope.len();
+        self.closure_stack.push(ClosureCtx {
+            scope_mark,
+            captures: Vec::new(),
+        });
+
+        for (i, p) in param_list.iter().enumerate() {
+            let ty = if let Some(ty_id) = p.ty {
+                self.resolve_type(ty_id)
+            } else if let Some((ref exp_params, _)) = expected_sig
+                && let Some(&exp_ty) = exp_params.get(i)
+                && !self.t.types.is_wildcard(exp_ty)
+            {
+                exp_ty
+            } else {
+                let message = format!(
+                    "cannot infer the type of closure parameter `{}`",
+                    self.name(p.name)
+                );
+                self.error(p.span, message).help =
+                    Some(format!("annotate it, as in `|{}: Int|`", self.name(p.name)));
+                Ty::ERROR
+            };
+            param_tys.push(ty);
+            let local = self.declare(p.name, ty, false, p.name_span);
+            param_locals.push(local);
+        }
+
+        let explicit_ret = ret.map(|t| self.resolve_type(t));
+        let expected_ret = explicit_ret.or_else(|| expected_sig.and_then(|(_, r)| r));
+
+        let saved_ret = std::mem::replace(&mut self.ret, expected_ret.unwrap_or(Ty::ERROR));
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        let saved_runs = std::mem::replace(&mut self.runs, 0);
+        let saved_with = std::mem::replace(&mut self.in_with, 0);
+        let saved_adj = std::mem::replace(&mut self.in_adj, 0);
+
+        let body_expect = match expected_ret {
+            Some(Ty::UNIT) => Expect::Discard,
+            Some(r) if !self.t.types.is_wildcard(r) => Expect::Ty(r),
+            _ => Expect::None,
+        };
+        let body_ty = self.expr(body, body_expect);
+        let ret_ty = match explicit_ret {
+            Some(r) => r,
+            None => {
+                if self.t.types.is_wildcard(body_ty) {
+                    expected_ret.unwrap_or(Ty::UNIT)
+                } else {
+                    body_ty
+                }
+            }
+        };
+
+        self.ret = saved_ret;
+        self.loop_stack = saved_loops;
+        self.runs = saved_runs;
+        self.in_with = saved_with;
+        self.in_adj = saved_adj;
+        self.scope.truncate(scope_mark);
+        let ctx = self.closure_stack.pop().expect("balanced closure stack");
+
+        // Classify captures and derive highest satisfied function trait (`Fn`, `FnMut`, `FnOnce`).
+        let mut kind = crate::ty::FnKind::Fn;
+        let mut captures = Vec::with_capacity(ctx.captures.len());
+        let mut fields = Vec::with_capacity(ctx.captures.len());
+        for (outer, inner, ty, cspan) in ctx.captures {
+            let (mutated, moved) = self.scan_capture_usage(body, inner);
+            let lin = self.t.types.linearity(ty);
+            let (mode, field_ty) = if (moved || is_move) && lin == Kind::Linear {
+                kind = crate::ty::FnKind::FnOnce;
+                (CaptureMode::Move, ty)
+            } else if moved && lin != Kind::Copyable {
+                kind = crate::ty::FnKind::FnOnce;
+                (CaptureMode::Move, ty)
+            } else if is_move {
+                if (mutated || lin != Kind::Copyable) && kind > crate::ty::FnKind::FnMut {
+                    kind = crate::ty::FnKind::FnMut;
+                }
+                (CaptureMode::Move, ty)
+            } else if mutated {
+                if kind > crate::ty::FnKind::FnMut {
+                    kind = crate::ty::FnKind::FnMut;
+                }
+                (CaptureMode::Mut, self.t.types.reference(true, ty))
+            } else if lin == Kind::Copyable {
+                (CaptureMode::Copy, ty)
+            } else {
+                (CaptureMode::Ref, self.t.types.reference(false, ty))
+            };
+            let cname = self.t.local(outer).name;
+            fields.push((cname, field_ty));
+            captures.push(Capture {
+                outer,
+                inner,
+                mode,
+                ty,
+                field_ty,
+                span: cspan,
+            });
+        }
+
+        // Build anonymous struct holding the capture environment.
+        let struct_id = StructId::from_index(self.t.types.structs.len());
+        let owner_fn = self.current_fn.unwrap_or(FnId::from_index(0));
+        let env_generics = self.t.fns[owner_fn.index()].generics.clone();
+        let cname = self.ast.function(owner_fn).name;
+        self.t.types.structs.push(crate::ty::StructDef {
+            name: cname,
+            span,
+            fields,
+            variants: None,
+            bare: false,
+            args: env_generics,
+            template: None,
+            is_extern_c: false,
+        });
+        let struct_ty = self.t.types.struct_ty(struct_id);
+        self.t.closures.insert(
+            id,
+            ClosureInfo {
+                struct_id,
+                kind,
+                captures,
+                params: param_locals,
+                param_tys,
+                ret: ret_ty,
+                is_move,
+                body,
+                owner_fn,
+            },
+        );
+        self.t.closure_by_struct.insert(struct_id, id);
+        struct_ty
+    }
+
+    /// Scans `expr` to determine whether captured local `inner` is mutated or moved.
+    fn scan_capture_usage(&self, expr: ExprId, inner: LocalId) -> (bool, bool) {
+        let mut mutated = false;
+        let mut moved = false;
+        self.scan_expr_usage(expr, inner, &mut mutated, &mut moved);
+        (mutated, moved)
+    }
+
+    fn place_is_local(&self, mut expr: ExprId, target: LocalId) -> bool {
+        loop {
+            match self.ast.expr(expr).kind {
+                ExprKind::Name(_) => return self.t.res[expr.index()] == Res::Local(target),
+                ExprKind::Field { base, .. }
+                | ExprKind::TupleIndex { base, .. }
+                | ExprKind::Index { base, .. } => expr = base,
+                ExprKind::Own { place, .. } => expr = place,
+                _ => return false,
+            }
+        }
+    }
+
+    fn scan_block_usage(
+        &self,
+        block: BlockId,
+        inner: LocalId,
+        mutated: &mut bool,
+        moved: &mut bool,
+    ) {
+        for &stmt in self.ast.list(self.ast.block(block).stmts) {
+            match self.ast.stmt(stmt).kind {
+                StmtKind::Assign { place, value, .. } => {
+                    if self.place_is_local(place, inner) {
+                        *mutated = true;
+                    }
+                    self.scan_expr_usage(place, inner, mutated, moved);
+                    self.scan_expr_usage(value, inner, mutated, moved);
+                }
+                StmtKind::Let { init, .. } => self.scan_expr_usage(init, inner, mutated, moved),
+                StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+                    self.scan_expr_usage(e, inner, mutated, moved);
+                }
+                StmtKind::Assert { cond, msg } => {
+                    self.scan_expr_usage(cond, inner, mutated, moved);
+                    if let Some(m) = msg {
+                        self.scan_expr_usage(m, inner, mutated, moved);
+                    }
+                }
+                StmtKind::Expr { expr, .. } => self.scan_expr_usage(expr, inner, mutated, moved),
+                StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            }
+        }
+    }
+
+    fn scan_expr_usage(
+        &self,
+        expr: ExprId,
+        inner: LocalId,
+        mutated: &mut bool,
+        moved: &mut bool,
+    ) {
+        if self.t.adjust[expr.index()] == (Adjust::Lend { mutable: true })
+            && self.place_is_local(expr, inner)
+        {
+            *mutated = true;
+        }
+        match self.ast.expr(expr).kind {
+            ExprKind::Own { kind, place } => {
+                if self.place_is_local(place, inner) {
+                    match kind {
+                        OwnKind::Mv => *moved = true,
+                        OwnKind::Mut => *mutated = true,
+                        OwnKind::Ref => {}
+                    }
+                }
+                self.scan_expr_usage(place, inner, mutated, moved);
+            }
+            ExprKind::MethodCall { receiver, args, .. } => {
+                if self.place_is_local(receiver, inner) {
+                    match self.t.receivers[expr.index()] {
+                        Some(OwnKind::Mut) => *mutated = true,
+                        Some(OwnKind::Mv) => *moved = true,
+                        _ => {}
+                    }
+                }
+                self.scan_expr_usage(receiver, inner, mutated, moved);
+                for &a in self.ast.list(args) {
+                    self.scan_expr_usage(a, inner, mutated, moved);
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                if let Some(Callee::CallFn { kind }) = self.t.callees[expr.index()]
+                    && self.place_is_local(callee, inner)
+                {
+                    match kind {
+                        crate::ty::FnKind::FnMut => *mutated = true,
+                        crate::ty::FnKind::FnOnce => *moved = true,
+                        crate::ty::FnKind::Fn => {}
+                    }
+                }
+                self.scan_expr_usage(callee, inner, mutated, moved);
+                for &a in self.ast.list(args) {
+                    self.scan_expr_usage(a, inner, mutated, moved);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Loop(b) => {
+                self.scan_block_usage(b, inner, mutated, moved);
+            }
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.scan_expr_usage(cond, inner, mutated, moved);
+                self.scan_block_usage(then, inner, mutated, moved);
+                if let Some(o) = otherwise {
+                    self.scan_expr_usage(o, inner, mutated, moved);
+                }
+            }
+            ExprKind::While { cond, body } => {
+                self.scan_expr_usage(cond, inner, mutated, moved);
+                self.scan_block_usage(body, inner, mutated, moved);
+            }
+            ExprKind::For {
+                start, end, body, ..
+            } => {
+                self.scan_expr_usage(start, inner, mutated, moved);
+                self.scan_expr_usage(end, inner, mutated, moved);
+                self.scan_block_usage(body, inner, mutated, moved);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.scan_expr_usage(scrutinee, inner, mutated, moved);
+                for arm in self.ast.list(arms) {
+                    if let Some(g) = arm.guard {
+                        self.scan_expr_usage(g, inner, mutated, moved);
+                    }
+                    self.scan_expr_usage(arm.body, inner, mutated, moved);
+                }
+            }
+            ExprKind::Ctrl { controls, body } => {
+                for c in self.ast.list(controls) {
+                    self.scan_expr_usage(c.expr, inner, mutated, moved);
+                }
+                self.scan_block_usage(body, inner, mutated, moved);
+            }
+            ExprKind::With { with, body } => {
+                self.scan_block_usage(with, inner, mutated, moved);
+                self.scan_block_usage(body, inner, mutated, moved);
+            }
+            ExprKind::Closure { body, .. } => {
+                // Propagate nested closure capture usage if it captured `inner`.
+                if let Some(nested) = self.t.closures.get(&expr) {
+                    for cap in &nested.captures {
+                        if cap.outer == inner {
+                            match cap.mode {
+                                CaptureMode::Move => *moved = true,
+                                CaptureMode::Mut => *mutated = true,
+                                CaptureMode::Copy | CaptureMode::Ref => {}
+                            }
+                        }
+                    }
+                } else {
+                    self.scan_expr_usage(body, inner, mutated, moved);
+                }
+            }
+            ExprKind::Adj(e)
+            | ExprKind::Try(e)
+            | ExprKind::Unary { operand: e, .. }
+            | ExprKind::BraTest { operand: e, .. }
+            | ExprKind::Field { base: e, .. }
+            | ExprKind::TupleIndex { base: e, .. } => {
+                self.scan_expr_usage(e, inner, mutated, moved);
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.scan_expr_usage(lhs, inner, mutated, moved);
+                self.scan_expr_usage(rhs, inner, mutated, moved);
+            }
+            ExprKind::Index { base, index } => {
+                self.scan_expr_usage(base, inner, mutated, moved);
+                self.scan_expr_usage(index, inner, mutated, moved);
+            }
+            ExprKind::Array(elems) | ExprKind::Tuple(elems) => {
+                for &e in self.ast.list(elems) {
+                    self.scan_expr_usage(e, inner, mutated, moved);
+                }
+            }
+            ExprKind::ArrayRepeat { value, count } => {
+                self.scan_expr_usage(value, inner, mutated, moved);
+                self.scan_expr_usage(count, inner, mutated, moved);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for f in self.ast.list(fields) {
+                    if let Some(v) = f.value {
+                        self.scan_expr_usage(v, inner, mutated, moved);
+                    }
+                }
+            }
+            ExprKind::Sample { shots, body } => {
+                self.scan_expr_usage(shots, inner, mutated, moved);
+                self.scan_block_usage(body, inner, mutated, moved);
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolves a call `callee(args)` where `callee_ty` is a closure struct or a type
+    /// parameter bounded by `Fn`, `FnMut`, or `FnOnce`.
+    fn call_fn_value(
+        &mut self,
+        id: ExprId,
+        callee_ty: Ty,
+        args: &[ExprId],
+        span: Span,
+    ) -> Option<Ty> {
+        let base = self.t.types.deref(callee_ty);
+        // Case 1: concrete closure struct.
+        if let Some(s) = self.struct_of(base) {
+            let template = self.t.types.structs[s.index()].template.unwrap_or(s);
+            if let Some(&cid) = self.t.closure_by_struct.get(&template) {
+                let info = self.t.closures[&cid].clone();
+                let from = self.t.types.structs[template.index()].args.clone();
+                let to = self.t.types.structs[s.index()].args.clone();
+                let params: Vec<Ty> = if !from.is_empty() && from != to {
+                    info.param_tys
+                        .iter()
+                        .map(|&t| self.t.types.subst(t, &from, &to))
+                        .collect()
+                } else {
+                    info.param_tys.clone()
+                };
+                let ret = if !from.is_empty() && from != to {
+                    self.t.types.subst(info.ret, &from, &to)
+                } else {
+                    info.ret
+                };
+                let recv = match info.kind {
+                    crate::ty::FnKind::Fn => OwnKind::Ref,
+                    crate::ty::FnKind::FnMut => OwnKind::Mut,
+                    crate::ty::FnKind::FnOnce => OwnKind::Mv,
+                };
+                let sig = Sig {
+                    receiver: None,
+                    params,
+                    ret,
+                    is_unsafe: false,
+                    reversible: Reversible::No,
+                };
+                self.t.callees[id.index()] = Some(Callee::CallFn { kind: info.kind });
+                self.t.receivers[id.index()] = Some(recv);
+                return Some(self.check_args(&sig, None, args, span));
+            }
+        }
+        // Case 2: type parameter bounded by `Fn`, `FnMut`, or `FnOnce`.
+        if self.t.types.as_param(base).is_some()
+            && let Some(bounds) = self.param_bounds.get(&base).cloned()
+        {
+            // Pick the strongest available function-trait bound (`Fn` > `FnMut` > `FnOnce`).
+            let mut best: Option<(crate::ty::FnKind, TraitId, Vec<Ty>)> = None;
+            for (tid, bargs) in bounds {
+                if let Some(k) = self.t.types.fn_trait_kind(tid.0)
+                    && best.as_ref().is_none_or(|(bk, ..)| k > *bk)
+                {
+                    best = Some((k, tid, bargs));
+                }
+            }
+            if let Some((kind, tid, bargs)) = best
+                && let [args_tuple] = bargs.as_slice()
+            {
+                let params: Vec<Ty> = match self.t.types.kind(*args_tuple).clone() {
+                    TyKind::Unit => Vec::new(),
+                    TyKind::Tuple(elems) => elems.into_vec(),
+                    _ => return None,
+                };
+                let ret = self
+                    .param_assoc
+                    .iter()
+                    .find(|((p, t, a, n), _)| {
+                        *p == base && *t == tid && *a == bargs && self.name(*n) == "Output"
+                    })
+                    .map(|(_, &ty)| ty)
+                    .unwrap_or(Ty::UNIT);
+                let recv = match kind {
+                    crate::ty::FnKind::Fn => OwnKind::Ref,
+                    crate::ty::FnKind::FnMut => OwnKind::Mut,
+                    crate::ty::FnKind::FnOnce => OwnKind::Mv,
+                };
+                let sig = Sig {
+                    receiver: None,
+                    params,
+                    ret,
+                    is_unsafe: false,
+                    reversible: Reversible::No,
+                };
+                self.t.callees[id.index()] = Some(Callee::CallFn { kind });
+                self.t.receivers[id.index()] = Some(recv);
+                return Some(self.check_args(&sig, None, args, span));
+            }
+        }
+        None
     }
 }
 

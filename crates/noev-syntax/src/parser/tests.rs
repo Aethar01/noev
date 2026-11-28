@@ -117,6 +117,20 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
         ExprKind::Own { kind, place } => format!("({} {})", kind.as_str(), e(place)),
         ExprKind::Adj(call) => format!("(adj {})", e(call)),
         ExprKind::Try(inner) => format!("(? {})", e(inner)),
+        ExprKind::Closure {
+            is_move,
+            params,
+            body,
+            ..
+        } => {
+            let ps: Vec<_> = ast
+                .list(params)
+                .iter()
+                .map(|p| ast.name(p.name).to_string())
+                .collect();
+            let mv = if is_move { "mv " } else { "" };
+            format!("({mv}|{}| {})", ps.join(", "), e(body))
+        }
         ExprKind::Overlap {
             bra,
             ket,
