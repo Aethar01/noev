@@ -58,8 +58,11 @@ Features provided to any LSP-compatible editor:
 
 - Diagnostics as you type (including error codes `N001`–`N024`, help hints, and shot-by-shot warnings)
 - Hover information: types, `///` doc comments, circuit eligibility, reversibility status, and ket/bra descriptions
-- Go to definition (`gd`) for variables, functions, methods, structs, enums, and fields
-- Document symbols
+- Completions (`.`, `::`, gates, struct fields/methods, locals, items, and `std::*` modules) and signature help
+- Go to definition (`gd`), find references, and rename symbol
+- Code actions / quick fixes (`N001` insert `mv`, `N003` measure/discard, missing `std::*` imports)
+- Inlay hints (inferred `let` types, implicit `ref`/`mut` lends, and inferred `rev` modifiers)
+- Document & workspace symbols, semantic tokens, and document formatting (`noev fmt`)
 
 ## Tree-sitter and Neovim
 

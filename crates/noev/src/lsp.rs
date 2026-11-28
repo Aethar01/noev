@@ -13,18 +13,25 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
     PublishDiagnostics,
 };
-use lsp_types::request::{DocumentSymbolRequest, GotoDefinition, HoverRequest, Request as _};
+use lsp_types::request::{
+    CodeActionRequest, Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
+    InlayHintRequest, References, Rename, Request as _, SemanticTokensFullRequest,
+    SignatureHelpRequest, WorkspaceSymbolRequest,
+};
 use lsp_types::{
-    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol,
-    DocumentSymbolResponse, GotoDefinitionResponse, Hover, HoverContents, HoverProviderCapability,
-    InitializeParams, Location, MarkupContent, MarkupKind, NumberOrString, OneOf, Position,
-    PositionEncodingKind, PublishDiagnosticsParams, Range, ServerCapabilities, SymbolKind,
+    CodeActionProviderCapability, CompletionOptions, Diagnostic, DiagnosticRelatedInformation,
+    DiagnosticSeverity, DocumentSymbol, DocumentSymbolResponse, GotoDefinitionResponse, Hover,
+    HoverContents, HoverProviderCapability, InitializeParams, Location, MarkupContent, MarkupKind,
+    NumberOrString, OneOf, Position, PositionEncodingKind, PublishDiagnosticsParams, Range,
+    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions, SymbolKind,
     TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
 };
 use noev_sema::check::{Callee, Res};
 use noev_sema::{Circuits, Ty, TyKind, Typed};
 
 mod docs;
+mod features;
 use noev_syntax::ast::{ExprId, ExprKind, FnId, ItemKind, PatData, PatKind, TypeKind, VariantData};
 use noev_syntax::{Ast, Severity, SourceMap, Span};
 
@@ -49,6 +56,31 @@ pub fn serve() -> Result<(), String> {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
+        workspace_symbol_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(OneOf::Left(true)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![".".into(), ":".into()]),
+            ..CompletionOptions::default()
+        }),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".into(), ",".into()]),
+            ..SignatureHelpOptions::default()
+        }),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+            SemanticTokensOptions {
+                legend: SemanticTokensLegend {
+                    token_types: features::SEMANTIC_TOKEN_TYPES.to_vec(),
+                    token_modifiers: Vec::new(),
+                },
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                range: Some(false),
+                ..SemanticTokensOptions::default()
+            },
+        )),
         ..ServerCapabilities::default()
     };
     let result = serde_json::json!({
@@ -210,6 +242,78 @@ impl Server<'_> {
                 params.ok().and_then(|p| {
                     let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
                     serde_json::to_value(DocumentSymbolResponse::Nested(doc.symbols())).ok()
+                })
+            }
+            Completion::METHOD => self.position_request(request, |doc, offset, _| {
+                serde_json::to_value(doc.completions(offset)).ok()
+            }),
+            SignatureHelpRequest::METHOD => self.position_request(request, |doc, offset, _| {
+                serde_json::to_value(doc.signature_help(offset)).ok()
+            }),
+            References::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::ReferenceParams>(request.params).ok();
+                params.and_then(|p| {
+                    let uri = p.text_document_position.text_document.uri;
+                    let (_, doc) = self.documents.get(uri.as_str())?;
+                    let offset = doc.offset(p.text_document_position.position)?;
+                    let locs = doc.references(offset, p.context.include_declaration, &uri);
+                    serde_json::to_value(locs).ok()
+                })
+            }
+            Rename::METHOD => {
+                let params = serde_json::from_value::<lsp_types::RenameParams>(request.params).ok();
+                params.and_then(|p| {
+                    let uri = p.text_document_position.text_document.uri;
+                    let (_, doc) = self.documents.get(uri.as_str())?;
+                    let offset = doc.offset(p.text_document_position.position)?;
+                    let edit = doc.rename(offset, &p.new_name, &uri)?;
+                    serde_json::to_value(edit).ok()
+                })
+            }
+            CodeActionRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::CodeActionParams>(request.params).ok();
+                params.and_then(|p| {
+                    let uri = p.text_document.uri;
+                    let (_, doc) = self.documents.get(uri.as_str())?;
+                    serde_json::to_value(doc.code_actions(p.range, &uri)).ok()
+                })
+            }
+            InlayHintRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::InlayHintParams>(request.params).ok();
+                params.and_then(|p| {
+                    let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
+                    serde_json::to_value(doc.inlay_hints(p.range)).ok()
+                })
+            }
+            Formatting::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::DocumentFormattingParams>(request.params)
+                        .ok();
+                params.and_then(|p| {
+                    let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
+                    serde_json::to_value(doc.format_edits()?).ok()
+                })
+            }
+            SemanticTokensFullRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::SemanticTokensParams>(request.params).ok();
+                params.and_then(|p| {
+                    let (_, doc) = self.documents.get(p.text_document.uri.as_str())?;
+                    serde_json::to_value(doc.semantic_tokens()).ok()
+                })
+            }
+            WorkspaceSymbolRequest::METHOD => {
+                let params =
+                    serde_json::from_value::<lsp_types::WorkspaceSymbolParams>(request.params).ok();
+                params.and_then(|p| {
+                    let mut all = Vec::new();
+                    for (uri, doc) in self.documents.values() {
+                        all.extend(doc.workspace_symbols(uri, &p.query));
+                    }
+                    serde_json::to_value(all).ok()
                 })
             }
             _ => {
