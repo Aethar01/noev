@@ -22,7 +22,10 @@ fn message_format_json_emits_structured_diagnostics() {
     assert!(!out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert!(!lines.is_empty(), "expected JSON diagnostic, got empty stderr");
+    assert!(
+        !lines.is_empty(),
+        "expected JSON diagnostic, got empty stderr"
+    );
     let v: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(v["severity"], "error");
     assert_eq!(v["code"], "N003");
@@ -45,12 +48,20 @@ fn new_and_init_scaffold_valid_packages() {
         .args(["new", "my-app"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let app_dir = tmp.join("my-app");
     assert!(app_dir.join("noev.toml").exists());
     assert!(app_dir.join("src/main.nv").exists());
     let chk = noev().args(["check"]).arg(&app_dir).output().unwrap();
-    assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
 
     // `noev init --lib` library package
     let lib_dir = tmp.join("my_lib");
@@ -60,11 +71,19 @@ fn new_and_init_scaffold_valid_packages() {
         .arg(&lib_dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(lib_dir.join("noev.toml").exists());
     assert!(lib_dir.join("src/lib.nv").exists());
     let chk = noev().args(["check"]).arg(&lib_dir).output().unwrap();
-    assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -82,7 +101,11 @@ fn expand_inserts_inferred_rev_and_explicit_lends() {
     .unwrap();
 
     let out = noev().args(["expand"]).arg(&file).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let expanded = String::from_utf8(out.stdout).unwrap();
     assert!(
         expanded.contains("rev fn flip"),
@@ -97,7 +120,11 @@ fn expand_inserts_inferred_rev_and_explicit_lends() {
     let expanded_file = tmp.join("expanded.nv");
     std::fs::write(&expanded_file, &expanded).unwrap();
     let chk = noev().args(["check"]).arg(&expanded_file).output().unwrap();
-    assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -116,7 +143,11 @@ fn fmt_formats_and_checks_files() {
 
     // Format in place
     let fmt = noev().args(["fmt"]).arg(&file).output().unwrap();
-    assert!(fmt.status.success(), "{}", String::from_utf8_lossy(&fmt.stderr));
+    assert!(
+        fmt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fmt.stderr)
+    );
     let content = std::fs::read_to_string(&file).unwrap();
     assert_eq!(content, "fn main() {\n    let x = 1 + 2\n    print(x)\n}\n");
 
@@ -141,7 +172,11 @@ fn doc_extracts_markdown_and_html() {
 
     // Markdown to stdout
     let md = noev().args(["doc"]).arg(&file).output().unwrap();
-    assert!(md.status.success(), "{}", String::from_utf8_lossy(&md.stderr));
+    assert!(
+        md.status.success(),
+        "{}",
+        String::from_utf8_lossy(&md.stderr)
+    );
     let md_text = String::from_utf8(md.stdout).unwrap();
     assert!(md_text.contains("## `fn had`"));
     assert!(md_text.contains("Applies a Hadamard gate."));
@@ -155,7 +190,11 @@ fn doc_extracts_markdown_and_html() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(html.status.success(), "{}", String::from_utf8_lossy(&html.stderr));
+    assert!(
+        html.status.success(),
+        "{}",
+        String::from_utf8_lossy(&html.stderr)
+    );
     let html_text = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
     assert!(html_text.contains("<!doctype html>"));
     assert!(html_text.contains("Applies a Hadamard gate."));
@@ -184,11 +223,16 @@ fn repl_evaluates_bindings_functions_and_expressions() {
         writeln!(stdin, ":quit").unwrap();
     }
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(stdout.trim(), "42");
 }
 
+#[cfg(all(feature = "llvm", feature = "cranelift"))]
 #[test]
 fn debug_flag_emits_dwarf_metadata_and_builds() {
     let tmp = std::env::temp_dir().join(format!("noev_cli_dbg_{}", std::process::id()));
@@ -207,10 +251,17 @@ fn debug_flag_emits_dwarf_metadata_and_builds() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(ir.status.success(), "{}", String::from_utf8_lossy(&ir.stderr));
+    assert!(
+        ir.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ir.stderr)
+    );
     let ir_text = String::from_utf8(ir.stdout).unwrap();
     assert!(ir_text.contains("!DICompileUnit"), "{ir_text}");
-    assert!(ir_text.contains("!DIFile(filename: \"dbg.nv\""), "{ir_text}");
+    assert!(
+        ir_text.contains("!DIFile(filename: \"dbg.nv\""),
+        "{ir_text}"
+    );
     assert!(ir_text.contains("!DISubprogram"), "{ir_text}");
     assert!(ir_text.contains("!DILocation("), "{ir_text}");
     assert!(ir_text.contains(", !dbg !"), "{ir_text}");
@@ -235,11 +286,15 @@ fn debug_flag_emits_dwarf_metadata_and_builds() {
     );
     let obj_bytes = std::fs::read(&obj).unwrap();
     assert!(
-        obj_bytes.windows(b".debug_info".len()).any(|w| w == b".debug_info"),
+        obj_bytes
+            .windows(b".debug_info".len())
+            .any(|w| w == b".debug_info"),
         "expected .debug_info section in emitted LLVM object"
     );
     assert!(
-        obj_bytes.windows(b".debug_line".len()).any(|w| w == b".debug_line"),
+        obj_bytes
+            .windows(b".debug_line".len())
+            .any(|w| w == b".debug_line"),
         "expected .debug_line section in emitted LLVM object"
     );
 
@@ -251,7 +306,11 @@ fn debug_flag_emits_dwarf_metadata_and_builds() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
     let run = Command::new(&bin).output().unwrap();
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "123");

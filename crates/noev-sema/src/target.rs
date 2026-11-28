@@ -816,8 +816,7 @@ impl TargetWalker<'_> {
             }
             ExprKind::While { cond, body } => {
                 if self.any_live {
-                    if !self.target.capabilities.realtime_classical
-                        && self.expr_mentions_bit(cond)
+                    if !self.target.capabilities.realtime_classical && self.expr_mentions_bit(cond)
                     {
                         self.diags.push(Diagnostic::error(
                             node.span,
@@ -867,7 +866,11 @@ impl TargetWalker<'_> {
                     if let (Some(a), Some(b)) = (self.const_int(start), self.const_int(end)) {
                         let span_len = i128::from(b) - i128::from(a);
                         let iters: u128 = if inclusive {
-                            if span_len >= 0 { (span_len as u128) + 1 } else { 0 }
+                            if span_len >= 0 {
+                                (span_len as u128) + 1
+                            } else {
+                                0
+                            }
                         } else if span_len > 0 {
                             span_len as u128
                         } else {
@@ -900,7 +903,11 @@ impl TargetWalker<'_> {
                 if self.any_live
                     && let Some(limit) = self.target.max_loop_iterations
                 {
-                    let len = match *self.typed.types.kind(self.typed.types.deref(self.typed.ty(iter))) {
+                    let len = match *self
+                        .typed
+                        .types
+                        .kind(self.typed.types.deref(self.typed.ty(iter)))
+                    {
                         TyKind::Array(_, n) => Some(n),
                         _ => None,
                     };
@@ -1052,11 +1059,19 @@ impl TargetWalker<'_> {
             }
             ExprKind::Call { callee, args } => {
                 self.expr_mentions_bit(callee)
-                    || self.ast.list(args).iter().any(|&a| self.expr_mentions_bit(a))
+                    || self
+                        .ast
+                        .list(args)
+                        .iter()
+                        .any(|&a| self.expr_mentions_bit(a))
             }
             ExprKind::MethodCall { receiver, args, .. } => {
                 self.expr_mentions_bit(receiver)
-                    || self.ast.list(args).iter().any(|&a| self.expr_mentions_bit(a))
+                    || self
+                        .ast
+                        .list(args)
+                        .iter()
+                        .any(|&a| self.expr_mentions_bit(a))
             }
             _ => false,
         }
@@ -1321,7 +1336,7 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 ExprKind::Unary { operand, .. }
                 | ExprKind::Adj(operand)
                 | ExprKind::Try(operand)
-            | ExprKind::Closure { body: operand, .. }
+                | ExprKind::Closure { body: operand, .. }
                 | ExprKind::Own { place: operand, .. }
                 | ExprKind::Field { base: operand, .. }
                 | ExprKind::TupleIndex { base: operand, .. } => stack_exprs.push(operand),

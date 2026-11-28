@@ -73,18 +73,18 @@ fn semver_git_deps_lockfile_and_parallel_modules() {
         "[package]\nname = \"qtools\"\nversion = \"1.3.0\"\n",
     )
     .unwrap();
-    fs::write(
-        lib_dir.join("src/lib.nv"),
-        "pub fn magic() -> Int { 77 }\n",
-    )
-    .unwrap();
+    fs::write(lib_dir.join("src/lib.nv"), "pub fn magic() -> Int { 77 }\n").unwrap();
     let run_git = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(&lib_dir)
             .args(args)
             .output()
             .expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
     run_git(&["init", "-q"]);
     run_git(&["config", "user.email", "test@noev.dev"]);
@@ -120,7 +120,11 @@ fn semver_git_deps_lockfile_and_parallel_modules() {
         .arg(&app_dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "137");
 
     // Verify `noev.lock` was generated with the resolved commit SHA.
@@ -179,7 +183,11 @@ fn semver_git_deps_lockfile_and_parallel_modules() {
         .arg(&app_dir)
         .output()
         .unwrap();
-    assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
+    assert!(
+        out2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "160");
 
     // 5. Git URL / ref flag injection is rejected cleanly.

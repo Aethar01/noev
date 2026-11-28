@@ -1023,11 +1023,7 @@ fn fetch_git_dep(
     let cache_root = git_cache_root();
     std::fs::create_dir_all(&cache_root)
         .map_err(|e| format!("cannot create cache dir `{}`: {e}", cache_root.display()))?;
-    let key = format!(
-        "{}@{}",
-        url,
-        pinned_rev.or(requested_ref).unwrap_or("HEAD")
-    );
+    let key = format!("{}@{}", url, pinned_rev.or(requested_ref).unwrap_or("HEAD"));
     let checkout = cache_root.join(hash_key(&key));
     if !checkout.join(".git").exists() {
         let nanos = std::time::SystemTime::now()
@@ -1041,7 +1037,14 @@ fn fetch_git_dep(
         let _ = std::fs::remove_dir_all(&tmp);
         let out = Command::new("git")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["-c", "protocol.ext.allow=never", "clone", "--quiet", "--", url])
+            .args([
+                "-c",
+                "protocol.ext.allow=never",
+                "clone",
+                "--quiet",
+                "--",
+                url,
+            ])
             .arg(&tmp)
             .output()
             .map_err(|e| format!("cannot run `git clone`: {e}"))?;

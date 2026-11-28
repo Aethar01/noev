@@ -212,7 +212,10 @@ fn lsp_extended_features() {
         .iter()
         .filter_map(|c| c["label"].as_str())
         .collect();
-    assert!(labels.contains(&"h") && labels.contains(&"measure_reset"), "{labels:?}");
+    assert!(
+        labels.contains(&"h") && labels.contains(&"measure_reset"),
+        "{labels:?}"
+    );
 
     // 2. Signature help inside `flip(a)`
     let sig = client.at("textDocument/signatureHelp", uri, 6, 9);
@@ -255,7 +258,10 @@ fn lsp_extended_features() {
         .collect();
     assert!(hint_labels.contains(&"rev "), "{hint_labels:?}");
     assert!(hint_labels.contains(&"mut "), "{hint_labels:?}");
-    assert!(hint_labels.iter().any(|l| l.contains("Bit")), "{hint_labels:?}");
+    assert!(
+        hint_labels.iter().any(|l| l.contains("Bit")),
+        "{hint_labels:?}"
+    );
 
     // 5. Semantic tokens & workspace symbols
     let sem = client.request(

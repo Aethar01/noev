@@ -239,7 +239,12 @@ fn enum_variant_count(program: &Program, func: &Function, key: &PlaceKey) -> Opt
             ProjKey::Field(idx) => {
                 ty = match program.types.kind(ty) {
                     TyKind::Tuple(elems) => *elems.get(*idx as usize)?,
-                    TyKind::Struct(s) => program.types.structs[s.index()].fields.get(*idx as usize)?.1,
+                    TyKind::Struct(s) => {
+                        program.types.structs[s.index()]
+                            .fields
+                            .get(*idx as usize)?
+                            .1
+                    }
                     _ => return None,
                 };
             }

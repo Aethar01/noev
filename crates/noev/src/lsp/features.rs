@@ -4,16 +4,14 @@
 use std::collections::{HashMap, HashSet};
 
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CompletionItem, CompletionItemKind,
-    InlayHint, InlayHintKind, InlayHintLabel, Location, ParameterInformation, ParameterLabel,
-    Position, Range, SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensResult,
-    SignatureHelp, SignatureInformation, SymbolInformation, TextEdit, Uri, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CompletionItem, CompletionItemKind, InlayHint,
+    InlayHintKind, InlayHintLabel, Location, ParameterInformation, ParameterLabel, Position, Range,
+    SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensResult, SignatureHelp,
+    SignatureInformation, SymbolInformation, TextEdit, Uri, WorkspaceEdit,
 };
 use noev_sema::check::{Adjust, Callee};
 use noev_sema::{Ty, TyKind};
-use noev_syntax::ast::{
-    ExprId, ExprKind, ExternKind, ItemKind, PatKind, StmtKind, TestKind,
-};
+use noev_syntax::ast::{ExprId, ExprKind, ExternKind, ItemKind, PatKind, StmtKind, TestKind};
 use noev_syntax::{Span, TokenKind};
 
 use super::Document;
@@ -65,7 +63,11 @@ impl Document {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         let mut push = |label: &str, kind: CompletionItemKind, detail: Option<String>| {
-            if !prefix.is_empty() && !label.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+            if !prefix.is_empty()
+                && !label
+                    .to_ascii_lowercase()
+                    .starts_with(&prefix.to_ascii_lowercase())
+            {
                 return;
             }
             if seen.insert(label.to_string()) {
@@ -88,7 +90,21 @@ impl Document {
                 self.member_completions(ty, &mut push);
             } else {
                 // Fallback common methods if expression didn't typecheck yet.
-                for g in ["h", "x", "y", "z", "s", "t", "rx", "ry", "rz", "p", "measure", "measure_reset", "discard"] {
+                for g in [
+                    "h",
+                    "x",
+                    "y",
+                    "z",
+                    "s",
+                    "t",
+                    "rx",
+                    "ry",
+                    "rz",
+                    "p",
+                    "measure",
+                    "measure_reset",
+                    "discard",
+                ] {
                     push(g, CompletionItemKind::METHOD, Some("Qubit gate/op".into()));
                 }
             }
@@ -98,8 +114,21 @@ impl Document {
         if let Some(path_head) = head.strip_suffix("::") {
             if path_head.ends_with("std") {
                 for m in [
-                    "quantum", "collections", "iter", "convert", "ops", "cmp", "io", "env", "fs",
-                    "net", "state", "debug", "fourier", "observables", "backend",
+                    "quantum",
+                    "collections",
+                    "iter",
+                    "convert",
+                    "ops",
+                    "cmp",
+                    "io",
+                    "env",
+                    "fs",
+                    "net",
+                    "state",
+                    "debug",
+                    "fourier",
+                    "observables",
+                    "backend",
                 ] {
                     push(m, CompletionItemKind::MODULE, Some(format!("std::{m}")));
                 }
@@ -128,7 +157,11 @@ impl Document {
                         if finfo.owner == Some(sid) && finfo.sig.receiver.is_none() {
                             let f_id = noev_syntax::ast::FnId::from_index(f_idx);
                             let name = self.ast.name(self.ast.function(f_id).name);
-                            push(name, CompletionItemKind::FUNCTION, Some(self.signature(f_id)));
+                            push(
+                                name,
+                                CompletionItemKind::FUNCTION,
+                                Some(self.signature(f_id)),
+                            );
                         }
                     }
                 }
@@ -162,7 +195,11 @@ impl Document {
                     push(self.ast.name(name), CompletionItemKind::CONSTANT, None);
                 }
                 ItemKind::Type { name, .. } => {
-                    push(self.ast.name(name), CompletionItemKind::TYPE_PARAMETER, None);
+                    push(
+                        self.ast.name(name),
+                        CompletionItemKind::TYPE_PARAMETER,
+                        None,
+                    );
                 }
                 _ => {}
             }
@@ -182,20 +219,61 @@ impl Document {
         }
         // Built-in prelude types & functions.
         for ty in [
-            "Int", "Float", "Bool", "Bit", "String", "Qubit", "Observable", "Distribution",
-            "Vec", "Option", "Result", "Complex", "f32", "f64", "c32", "c64", "i8", "i16",
-            "i32", "i64", "u8", "u16", "u32", "u64",
+            "Int",
+            "Float",
+            "Bool",
+            "Bit",
+            "String",
+            "Qubit",
+            "Observable",
+            "Distribution",
+            "Vec",
+            "Option",
+            "Result",
+            "Complex",
+            "f32",
+            "f64",
+            "c32",
+            "c64",
+            "i8",
+            "i16",
+            "i32",
+            "i64",
+            "u8",
+            "u16",
+            "u32",
+            "u64",
         ] {
-            push(ty, CompletionItemKind::TYPE_PARAMETER, Some("prelude".into()));
+            push(
+                ty,
+                CompletionItemKind::TYPE_PARAMETER,
+                Some("prelude".into()),
+            );
         }
-        for f in ["print", "eprint", "discard", "measure", "measure_reset", "split", "concat", "Some", "None", "Ok", "Err", "X", "Y", "Z", "I"] {
+        for f in [
+            "print",
+            "eprint",
+            "discard",
+            "measure",
+            "measure_reset",
+            "split",
+            "concat",
+            "Some",
+            "None",
+            "Ok",
+            "Err",
+            "X",
+            "Y",
+            "Z",
+            "I",
+        ] {
             push(f, CompletionItemKind::FUNCTION, Some("prelude".into()));
         }
         for kw in [
-            "fn", "rev", "circuit", "let", "mut", "ref", "mv", "if", "else", "for", "in",
-            "while", "loop", "break", "continue", "match", "return", "struct", "enum", "trait",
-            "impl", "type", "const", "use", "pub", "ctrl", "adj", "with", "do", "sample",
-            "assert", "unsafe", "test", "true", "false", "and", "or", "not",
+            "fn", "rev", "circuit", "let", "mut", "ref", "mv", "if", "else", "for", "in", "while",
+            "loop", "break", "continue", "match", "return", "struct", "enum", "trait", "impl",
+            "type", "const", "use", "pub", "ctrl", "adj", "with", "do", "sample", "assert",
+            "unsafe", "test", "true", "false", "and", "or", "not",
         ] {
             push(kw, CompletionItemKind::KEYWORD, None);
         }
@@ -220,7 +298,10 @@ impl Document {
                     ("ry", "fn ry(mut self, theta: Float) -> mut Qubit"),
                     ("rz", "fn rz(mut self, theta: Float) -> mut Qubit"),
                     ("p", "fn p(mut self, theta: Float) -> mut Qubit"),
-                    ("u", "fn u(mut self, theta: Float, phi: Float, lam: Float) -> mut Qubit"),
+                    (
+                        "u",
+                        "fn u(mut self, theta: Float, phi: Float, lam: Float) -> mut Qubit",
+                    ),
                     ("measure", "fn measure(mv self) -> Bit"),
                     ("measure_reset", "fn measure_reset(mut self) -> Bit"),
                     ("reset", "fn reset(mut self) -> mut Qubit"),
@@ -231,11 +312,27 @@ impl Document {
             }
             TyKind::Array(elem, _) | TyKind::SizedArray(elem, _) => {
                 if elem == Ty::QUBIT {
-                    push("measure", CompletionItemKind::METHOD, Some("fn measure(mv self) -> [Bit; N]".into()));
-                    push("measure_reset", CompletionItemKind::METHOD, Some("fn measure_reset(mut self) -> [Bit; N]".into()));
+                    push(
+                        "measure",
+                        CompletionItemKind::METHOD,
+                        Some("fn measure(mv self) -> [Bit; N]".into()),
+                    );
+                    push(
+                        "measure_reset",
+                        CompletionItemKind::METHOD,
+                        Some("fn measure_reset(mut self) -> [Bit; N]".into()),
+                    );
                 }
-                push("split", CompletionItemKind::METHOD, Some("fn split<const K: Int>(mv self) -> ([T; K], [T; N - K])".into()));
-                push("concat", CompletionItemKind::METHOD, Some("fn concat(mv self, other: [T; M]) -> [T; N + M]".into()));
+                push(
+                    "split",
+                    CompletionItemKind::METHOD,
+                    Some("fn split<const K: Int>(mv self) -> ([T; K], [T; N - K])".into()),
+                );
+                push(
+                    "concat",
+                    CompletionItemKind::METHOD,
+                    Some("fn concat(mv self, other: [T; M]) -> [T; N + M]".into()),
+                );
             }
             TyKind::Distribution(_) => {
                 for (name, sig) in [
@@ -245,22 +342,46 @@ impl Document {
                     ("probability", "fn probability(ref self, value: T) -> Float"),
                     ("most_likely", "fn most_likely(ref self) -> T"),
                     ("outcomes", "fn outcomes(ref self) -> Vec<(T, Int)>"),
-                    ("combine", "fn combine(ref self, other: Distribution<T>) -> Distribution<T>"),
+                    (
+                        "combine",
+                        "fn combine(ref self, other: Distribution<T>) -> Distribution<T>",
+                    ),
                 ] {
                     push(name, CompletionItemKind::METHOD, Some(sig.into()));
                 }
             }
             TyKind::String => {
                 for name in [
-                    "len", "is_empty", "contains", "starts_with", "ends_with", "find", "trim",
-                    "replace", "substring", "to_uppercase", "to_lowercase", "repeat", "split",
-                    "lines", "chars", "as_bytes", "parse_int", "parse_float",
+                    "len",
+                    "is_empty",
+                    "contains",
+                    "starts_with",
+                    "ends_with",
+                    "find",
+                    "trim",
+                    "replace",
+                    "substring",
+                    "to_uppercase",
+                    "to_lowercase",
+                    "repeat",
+                    "split",
+                    "lines",
+                    "chars",
+                    "as_bytes",
+                    "parse_int",
+                    "parse_float",
                 ] {
-                    push(name, CompletionItemKind::METHOD, Some("String method".into()));
+                    push(
+                        name,
+                        CompletionItemKind::METHOD,
+                        Some("String method".into()),
+                    );
                 }
             }
             TyKind::Vec(_) => {
-                for name in ["len", "is_empty", "get", "push", "pop", "set", "clear", "extend", "clone"] {
+                for name in [
+                    "len", "is_empty", "get", "push", "pop", "set", "clear", "extend", "clone",
+                ] {
                     push(name, CompletionItemKind::METHOD, Some("Vec method".into()));
                 }
             }
@@ -349,7 +470,9 @@ impl Document {
 
     /// Resolves the canonical declaration identifier span for the symbol at `offset`.
     pub(super) fn target_decl_span(&self, offset: u32) -> Option<Span> {
-        let raw = self.definition(offset).or_else(|| self.decl_span_at(offset))?;
+        let raw = self
+            .definition(offset)
+            .or_else(|| self.decl_span_at(offset))?;
         self.normalize_ident_span(raw)
     }
 
@@ -420,7 +543,8 @@ impl Document {
         };
         let target_name = self.span_text(target_span).to_string();
         let mut locs = self.references_to(target_span, &target_name, include_decl, uri);
-        if include_decl && !self.in_file(target_span)
+        if include_decl
+            && !self.in_file(target_span)
             && let Some(loc) = self.location(target_span, uri)
         {
             locs.push(loc);
@@ -442,7 +566,9 @@ impl Document {
         }
         for item in self.ast.all_items() {
             match item.kind {
-                ItemKind::Struct { name_span, fields, .. } => {
+                ItemKind::Struct {
+                    name_span, fields, ..
+                } => {
                     if contains(name_span) {
                         return Some(name_span);
                     }
@@ -453,7 +579,11 @@ impl Document {
                         }
                     }
                 }
-                ItemKind::Enum { name_span, variants, .. } => {
+                ItemKind::Enum {
+                    name_span,
+                    variants,
+                    ..
+                } => {
                     if contains(name_span) {
                         return Some(name_span);
                     }
@@ -466,10 +596,10 @@ impl Document {
                 }
                 ItemKind::Trait { name_span, .. }
                 | ItemKind::Type { name_span, .. }
-                | ItemKind::Const { name_span, .. } => {
-                    if contains(name_span) {
-                        return Some(name_span);
-                    }
+                | ItemKind::Const { name_span, .. }
+                    if contains(name_span) =>
+                {
+                    return Some(name_span);
                 }
                 _ => {}
             }
@@ -478,6 +608,7 @@ impl Document {
     }
 
     /// Quick-fix code actions for diagnostics intersecting `range`.
+    #[allow(clippy::mutable_key_type)]
     pub(super) fn code_actions(&self, range: Range, uri: &Uri) -> Vec<CodeActionOrCommand> {
         let mut actions = Vec::new();
         for d in &self.found {
@@ -518,11 +649,7 @@ impl Document {
                             .lines
                             .get(line as usize)
                             .and_then(|&start| self.text.get(start as usize..))
-                            .map(|s| {
-                                s.chars()
-                                    .take_while(|&c| c == ' ' || c == '\t')
-                                    .collect()
-                            })
+                            .map(|s| s.chars().take_while(|&c| c == ' ' || c == '\t').collect())
                             .unwrap_or_else(|| "    ".into());
                         let body_indent = format!("{indent}    ");
                         for (title, stmt) in [
@@ -682,25 +809,25 @@ impl Document {
                 {
                     continue;
                 }
-                if rev_info.get(idx).is_some_and(|r| r.is_none()) {
-                    if let Some(fn_tok) = self.tokens.iter().find(|t| {
+                if rev_info.get(idx).is_some_and(|r| r.is_none())
+                    && let Some(fn_tok) = self.tokens.iter().find(|t| {
                         t.kind == TokenKind::Fn
                             && t.span.start >= decl.span.start
                             && t.span.end <= decl.name_span.start
-                    }) {
-                        let pos = self.position(fn_tok.span.start);
-                        if in_range(pos) {
-                            hints.push(InlayHint {
-                                position: pos,
-                                label: InlayHintLabel::String("rev ".into()),
-                                kind: Some(InlayHintKind::TYPE),
-                                text_edits: None,
-                                tooltip: None,
-                                padding_left: Some(false),
-                                padding_right: Some(false),
-                                data: None,
-                            });
-                        }
+                    })
+                {
+                    let pos = self.position(fn_tok.span.start);
+                    if in_range(pos) {
+                        hints.push(InlayHint {
+                            position: pos,
+                            label: InlayHintLabel::String("rev ".into()),
+                            kind: Some(InlayHintKind::TYPE),
+                            text_edits: None,
+                            tooltip: None,
+                            padding_left: Some(false),
+                            padding_right: Some(false),
+                            data: None,
+                        });
                     }
                 }
             }
@@ -752,10 +879,20 @@ impl Document {
                 | TokenKind::While => Some(0), // keyword
                 TokenKind::SelfType => Some(1), // type
                 TokenKind::Int | TokenKind::Float | TokenKind::Imag => Some(4), // number
-                TokenKind::Str => Some(5), // string
+                TokenKind::Str => Some(5),      // string
                 TokenKind::Ket | TokenKind::Bra => Some(7), // macro (quantum ket/bra)
                 TokenKind::Ident => {
-                    if matches!(text, "mv" | "rev" | "adj" | "ctrl" | "with" | "do" | "const" | "circuit" | "test") {
+                    if matches!(
+                        text,
+                        "mv" | "rev"
+                            | "adj"
+                            | "ctrl"
+                            | "with"
+                            | "do"
+                            | "const"
+                            | "circuit"
+                            | "test"
+                    ) {
                         Some(0)
                     } else if text.chars().next().is_some_and(char::is_uppercase) {
                         Some(1)
@@ -775,7 +912,12 @@ impl Document {
                 let start = self.position(tok.span.start);
                 let end = self.position(tok.span.end);
                 if start.line == end.line && end.character > start.character {
-                    raw.push((start.line, start.character, end.character - start.character, ty_idx));
+                    raw.push((
+                        start.line,
+                        start.character,
+                        end.character - start.character,
+                        ty_idx,
+                    ));
                 }
             }
         }

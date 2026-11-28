@@ -106,7 +106,8 @@ pub fn lower(syntax: &Ast, typed: &Typed, circuits: &Circuits, source: &SourceMa
                 first_run,
                 instances: &mut instances,
             };
-            let function = Builder::build_closure(syntax, typed, shared, source, cid, call_kind, args);
+            let function =
+                Builder::build_closure(syntax, typed, shared, source, cid, call_kind, args);
             runs[slot] = function;
         }
     }
@@ -272,10 +273,13 @@ fn refine_monomorph_sampled(functions: &mut [Function], candidates: &[FuncId]) {
         func.extern_kind != ExternKind::None
             || func.blocks.iter().any(|bb| {
                 matches!(bb.term, Terminator::CallIndirect { .. })
-                    || bb.stmts.iter().any(|s| match s {
-                        Stmt::Release { .. } | Stmt::Print { .. } => true,
-                        Stmt::Assign(_, Rvalue::Amplitudes(_)) => true,
-                        _ => false,
+                    || bb.stmts.iter().any(|s| {
+                        matches!(
+                            s,
+                            Stmt::Release { .. }
+                                | Stmt::Print { .. }
+                                | Stmt::Assign(_, Rvalue::Amplitudes(_))
+                        )
                     })
             })
     };
@@ -384,6 +388,8 @@ struct Shared<'a> {
     instances: &'a mut Instances,
 }
 
+type CtrlFrame = (Vec<(Place, Ty)>, Vec<Place>);
+
 struct Builder<'a> {
     ast: &'a Ast,
     typed: &'a Typed,
@@ -414,7 +420,7 @@ struct Builder<'a> {
     /// Nesting depth inside the `with` part of `with`/`do`.
     in_with_block: u32,
     /// Enclosing `ctrl` frames `(controls with deref type, negated)` for custom `ctrl = fn` dispatch.
-    ctrl_stack: Vec<(Vec<(Place, Ty)>, Vec<Place>)>,
+    ctrl_stack: Vec<CtrlFrame>,
     /// Whether control has left the current block via `return`, `break` or `continue`.
     diverged: bool,
     /// The span of the expression being lowered.
@@ -559,8 +565,10 @@ impl<'a> Builder<'a> {
         }
         let slot = self.runs.len();
         let id = FuncId(self.first_run + slot as u32);
-        self.runs
-            .push(stub(format!("closure#{}", cid.index()), self.ast.expr(cid).span));
+        self.runs.push(stub(
+            format!("closure#{}", cid.index()),
+            self.ast.expr(cid).span,
+        ));
         self.instances.closure_ids.insert(key, id);
         self.instances
             .closure_pending
@@ -1067,11 +1075,7 @@ impl<'a> Builder<'a> {
         let args: Vec<Ty> = self.typed.type_args.get(&call)?.clone();
         let args: Vec<Ty> = args.into_iter().map(|a| self.subst(a)).collect();
         let (&self_ty, rest) = args.split_first()?;
-        if self
-            .typed
-            .impl_for(self.types, t, rest, self_ty)
-            .is_some()
-        {
+        if self.typed.impl_for(self.types, t, rest, self_ty).is_some() {
             return None;
         }
         self.types
@@ -1366,10 +1370,7 @@ impl Builder<'_> {
                 let value = self.operand(value);
                 if op == ast::AssignOp::Assign
                     && let Some((root, path)) = self.static_place_path(place)
-                    && self
-                        .linear_scope
-                        .iter()
-                        .any(|&(l, _, _)| l == root)
+                    && self.linear_scope.iter().any(|&(l, _, _)| l == root)
                 {
                     let ty = self.ty(place);
                     let mut p = path;
@@ -2170,7 +2171,11 @@ impl Builder<'_> {
                 }
                 self.set(&dest, Rvalue::Format(out));
             }
-            ExprKind::Ket { qubits, zero, parts } => {
+            ExprKind::Ket {
+                qubits,
+                zero,
+                parts,
+            } => {
                 let state = self.ket_state(expr.span, qubits, zero);
                 let labels = self.labels(&state, parts);
                 let dest = dest.unwrap_or_else(|| {
@@ -3216,9 +3221,7 @@ impl Builder<'_> {
                 });
                 let next = self.new_block();
                 // Custom adjoint (`unsafe rev fn f(...) adj = inv`) replaces `adj f(...)` directly.
-                if adjoint
-                    && let Some(inv) = self.typed.fns[f.index()].adj_fn
-                {
+                if adjoint && let Some(inv) = self.typed.fns[f.index()].adj_fn {
                     let func = self.func(inv, id);
                     self.terminate_into(
                         Terminator::Call {
@@ -3337,7 +3340,13 @@ impl Builder<'_> {
                                 let place = self.place_deref(callee_expr);
                                 let ref_ty = self.types.reference(false, base_ty);
                                 let temp = self.temp(ref_ty);
-                                self.assign(temp.clone(), Rvalue::Ref { mutable: false, place });
+                                self.assign(
+                                    temp.clone(),
+                                    Rvalue::Ref {
+                                        mutable: false,
+                                        place,
+                                    },
+                                );
                                 Operand::Copy(temp)
                             }
                         } else {
@@ -3532,10 +3541,9 @@ impl Builder<'_> {
                 let a_ty = self.types.deref(a_ty);
                 let b_ty = self.ty(second);
                 let b_ty = self.types.deref(b_ty);
-                let (TyKind::Array(elem_ty, na), TyKind::Array(_, nb)) = (
-                    self.types.kind(a_ty).clone(),
-                    self.types.kind(b_ty).clone(),
-                ) else {
+                let (TyKind::Array(elem_ty, na), TyKind::Array(_, nb)) =
+                    (self.types.kind(a_ty).clone(), self.types.kind(b_ty).clone())
+                else {
                     return;
                 };
                 let pa = self.qubit_place(first);

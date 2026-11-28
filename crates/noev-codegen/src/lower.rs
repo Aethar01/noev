@@ -809,9 +809,10 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
             let term = self.func.blocks[bi].term.clone();
             for (si, stmt) in stmts.iter().enumerate() {
                 if self.debug_info {
-                    self.builder.set_srcloc(cranelift_codegen::ir::SourceLoc::new(
-                        ((bi as u32) << 16) | ((si as u32) & 0xFFFF),
-                    ));
+                    self.builder
+                        .set_srcloc(cranelift_codegen::ir::SourceLoc::new(
+                            ((bi as u32) << 16) | ((si as u32) & 0xFFFF),
+                        ));
                 }
                 self.lower_stmt(stmt)?;
             }
@@ -1390,8 +1391,7 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                         ],
                         Some(types::I8),
                     )?;
-                    let call =
-                        self.call_clif(id, &[self.rt_val, buf, n_val, neg_buf, neg_n_val]);
+                    let call = self.call_clif(id, &[self.rt_val, buf, n_val, neg_buf, neg_n_val]);
                     let ok = self.builder.inst_results(call)[0];
                     self.check_ok(ok);
                 }

@@ -257,12 +257,8 @@ impl Server<'_> {
                     let uri = p.text_document_position.text_document.uri;
                     let (_, doc) = self.documents.get(uri.as_str())?;
                     let offset = doc.offset(p.text_document_position.position)?;
-                    let locs = self.collect_references(
-                        doc,
-                        &uri,
-                        offset,
-                        p.context.include_declaration,
-                    );
+                    let locs =
+                        self.collect_references(doc, &uri, offset, p.context.include_declaration);
                     serde_json::to_value(locs).ok()
                 })
             }
@@ -279,12 +275,16 @@ impl Server<'_> {
                     if locs.is_empty() {
                         return None;
                     }
+                    #[allow(clippy::mutable_key_type)]
                     let mut changes: HashMap<Uri, Vec<lsp_types::TextEdit>> = HashMap::new();
                     for loc in locs {
-                        changes.entry(loc.uri).or_default().push(lsp_types::TextEdit {
-                            range: loc.range,
-                            new_text: p.new_name.clone(),
-                        });
+                        changes
+                            .entry(loc.uri)
+                            .or_default()
+                            .push(lsp_types::TextEdit {
+                                range: loc.range,
+                                new_text: p.new_name.clone(),
+                            });
                     }
                     serde_json::to_value(lsp_types::WorkspaceEdit {
                         changes: Some(changes),
@@ -772,7 +772,9 @@ impl Document {
                 if let ItemKind::Const { name, ty, .. } = self.ast.item(item).kind {
                     let ty_text = self.span_text(self.ast.ty(ty).span);
                     let code = format!("const {}: {ty_text}", self.ast.name(name));
-                    let doc = self.doc_comment(self.ast.item(item).span).unwrap_or_default();
+                    let doc = self
+                        .doc_comment(self.ast.item(item).span)
+                        .unwrap_or_default();
                     return Some((code, doc));
                 }
             }

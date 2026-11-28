@@ -209,10 +209,7 @@ impl DebugEmitter {
         };
         for path_str in &files {
             let p = std::path::Path::new(path_str);
-            let file_name = p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(path_str);
+            let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path_str);
             let dir_name = p
                 .parent()
                 .and_then(|s| s.to_str())
@@ -232,7 +229,10 @@ impl DebugEmitter {
         let sub_types = sub_ty + 1;
         this.next_md += 2;
         this.subroutine_ty_md = sub_ty;
-        let _ = writeln!(this.defs, "!{sub_ty} = !DISubroutineType(types: !{sub_types})");
+        let _ = writeln!(
+            this.defs,
+            "!{sub_ty} = !DISubroutineType(types: !{sub_types})"
+        );
         let _ = writeln!(this.defs, "!{sub_types} = !{{null}}");
         this
     }
@@ -247,7 +247,11 @@ impl DebugEmitter {
             return None;
         }
         let (file_idx, line, col) = location.unwrap_or((0, 1, 1));
-        let file_md = self.file_mds.get(file_idx).copied().unwrap_or(self.file_mds[0]);
+        let file_md = self
+            .file_mds
+            .get(file_idx)
+            .copied()
+            .unwrap_or(self.file_mds[0]);
         let sp = self.next_md;
         self.next_md += 1;
         let _ = writeln!(
@@ -949,13 +953,12 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             crate::LlvmOpt::Oz => " minsize optsize",
             _ => "",
         };
-        let noinline_attr = if self.opts.debug_info
-            && self.program.main == Some(FuncId(self.func_index as u32))
-        {
-            " noinline"
-        } else {
-            ""
-        };
+        let noinline_attr =
+            if self.opts.debug_info && self.program.main == Some(FuncId(self.func_index as u32)) {
+                " noinline"
+            } else {
+                ""
+            };
         let dbg_attr = match dbg_sp {
             Some((sp, _, _)) => format!(" !dbg !{sp}"),
             None => String::new(),

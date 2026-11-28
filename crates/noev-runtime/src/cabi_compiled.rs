@@ -1978,11 +1978,7 @@ pub unsafe extern "C" fn noev_rt_dist_most_likely(
 /// # Safety
 /// `rt` and `out` must be valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn noev_rt_dist_len(
-    rt: *mut NoevRuntime,
-    dist: u64,
-    out: *mut i64,
-) -> bool {
+pub unsafe extern "C" fn noev_rt_dist_len(rt: *mut NoevRuntime, dist: u64, out: *mut i64) -> bool {
     let rt = unsafe { &mut *rt };
     let Some(d) = rt.distributions.get(dist as usize) else {
         rt.fail_err(RuntimeError::new("invalid distribution"));

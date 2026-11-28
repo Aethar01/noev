@@ -333,7 +333,12 @@ fn probe_value_is_unit(source: &str) -> Option<bool> {
     Some(val_local.ty == noev_sema::Ty::UNIT)
 }
 
-fn build_program(uses: &[String], items: &[String], stmts: &[String], tail: Option<&str>) -> String {
+fn build_program(
+    uses: &[String],
+    items: &[String],
+    stmts: &[String],
+    tail: Option<&str>,
+) -> String {
     let mut src = String::new();
     for u in uses {
         src.push_str(u);
@@ -382,7 +387,8 @@ fn compile_source(source: &str) -> Result<noev_ir::Program, String> {
     let (typed, type_diags) = noev_sema::check(&ast);
     diags.extend(type_diags);
     let has_err = |ds: &[noev_syntax::Diagnostic]| {
-        ds.iter().any(|d| d.severity == noev_syntax::Severity::Error)
+        ds.iter()
+            .any(|d| d.severity == noev_syntax::Severity::Error)
     };
     if !has_err(&diags) {
         diags.extend(noev_sema::check_ownership(&ast, &typed));

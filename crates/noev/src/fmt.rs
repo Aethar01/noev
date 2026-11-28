@@ -198,7 +198,8 @@ pub fn format_source(source: &str) -> Result<String, String> {
 
                     let closes_braket = braket_depth > 0
                         && matches!(kind, TokenKind::Gt | TokenKind::Arrow)
-                        && (kind == TokenKind::Gt || prev_tok.is_some_and(|(pk, _)| pk == TokenKind::Bra));
+                        && (kind == TokenKind::Gt
+                            || prev_tok.is_some_and(|(pk, _)| pk == TokenKind::Bra));
 
                     if let Some((pk, pt)) = prev_tok {
                         let space = if braket_depth > 0 {
@@ -390,7 +391,8 @@ fn needs_space_in_braket(
     if matches!(pk, LParen | LBracket | ColonColon | Dot | Tilde | Bang) {
         return false;
     }
-    if ck == LParen && matches!(pk, Ident | SelfType | SelfValue | RParen | RBracket)
+    if ck == LParen
+        && matches!(pk, Ident | SelfType | SelfValue | RParen | RBracket)
         && !matches!(pt, "ctrl" | "adj" | "mv" | "rev" | "with" | "do" | "const")
     {
         return false;
@@ -475,8 +477,8 @@ fn is_generic_lt(
         }
         // PascalCase type name (`Vec<T>`, `Option<Int>`, `Reg<4>`, `Oracle<N>`), excluding
         // ALL-CAPS const parameter comparisons like `N < 10` or `K < N`.
-        let is_pascal_type = pt.chars().next().is_some_and(char::is_uppercase)
-            && pt.chars().any(char::is_lowercase);
+        let is_pascal_type =
+            pt.chars().next().is_some_and(char::is_uppercase) && pt.chars().any(char::is_lowercase);
         if is_pascal_type {
             return next.is_some_and(|(nk, nt)| {
                 nt == "const"
@@ -626,7 +628,12 @@ fn needs_space(
     if closure_pipes && ck == Pipe {
         return false;
     }
-    if pk == OrOr && matches!(ck, LParen | Ident | Int | Float | Ket | Str | LBrace | Minus) {
+    if pk == OrOr
+        && matches!(
+            ck,
+            LParen | Ident | Int | Float | Ket | Str | LBrace | Minus
+        )
+    {
         return true;
     }
 
@@ -733,7 +740,10 @@ mod tests {
         let formatted = format_source(input).unwrap();
         assert!(formatted.contains("<+|->"), "{formatted}");
         assert!(formatted.contains("<bell()|bell()>"), "{formatted}");
-        assert!(formatted.contains("<bell()|11> == <bell()|00>"), "{formatted}");
+        assert!(
+            formatted.contains("<bell()|11> == <bell()|00>"),
+            "{formatted}"
+        );
         assert!(formatted.contains("<phased()|(+i)>"), "{formatted}");
         assert!(formatted.contains("<0| X(0) |1>"), "{formatted}");
         assert!(formatted.contains("<+| mv q"), "{formatted}");

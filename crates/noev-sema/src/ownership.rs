@@ -676,9 +676,7 @@ fn walk_block(
             }
             StmtKind::Return(Some(e))
             | StmtKind::Break(Some(e))
-            | StmtKind::Expr { expr: e, .. } => {
-                walk_expr(ast, e, in_with, with_pats, visit)
-            }
+            | StmtKind::Expr { expr: e, .. } => walk_expr(ast, e, in_with, with_pats, visit),
             StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
         }
     }
@@ -1520,9 +1518,9 @@ impl BorrowInfer<'_> {
                 self.block(body);
                 Vec::new()
             }
-            ExprKind::Unary { operand, .. }
-            | ExprKind::Adj(operand)
-            | ExprKind::Try(operand) => self.expr(operand),
+            ExprKind::Unary { operand, .. } | ExprKind::Adj(operand) | ExprKind::Try(operand) => {
+                self.expr(operand)
+            }
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
@@ -3430,7 +3428,10 @@ impl Owner<'_> {
                     carried.extend(self.clone_origin_lends(cap.outer));
                 }
                 crate::check::CaptureMode::Mut => {
-                    if !self.typed.types.is_pure_quantum(self.typed.types.deref(cap.ty))
+                    if !self
+                        .typed
+                        .types
+                        .is_pure_quantum(self.typed.types.deref(cap.ty))
                         && !self.is_reference(cap.outer)
                         && !self.typed.local(cap.outer).mutable
                     {
@@ -3484,8 +3485,7 @@ impl Owner<'_> {
             // Only linear parameters and linear `Move` captures need consumption inside the body.
             let body_span = self.ast.expr(info.body).span;
             for cap in &info.captures {
-                if cap.mode == crate::check::CaptureMode::Move && self.lin(cap.ty) == Kind::Linear
-                {
+                if cap.mode == crate::check::CaptureMode::Move && self.lin(cap.ty) == Kind::Linear {
                     let place = Place {
                         root: cap.inner,
                         proj: Vec::new(),
@@ -3495,7 +3495,9 @@ impl Owner<'_> {
                         self.error(
                             "N003",
                             body_span,
-                            format!("captured linear value `{name}` is not consumed by this closure"),
+                            format!(
+                                "captured linear value `{name}` is not consumed by this closure"
+                            ),
                         );
                     }
                 }
@@ -4037,8 +4039,12 @@ impl Owner<'_> {
                     Overlap::Disjoint => {}
                     Overlap::Overlaps => {
                         let text = self.expr_text(control);
-                        self.error("N005", span, format!("`{text}` is already a control of an enclosing block"))
-                            .with_label_mut(other_span, "control here");
+                        self.error(
+                            "N005",
+                            span,
+                            format!("`{text}` is already a control of an enclosing block"),
+                        )
+                        .with_label_mut(other_span, "control here");
                     }
                     Overlap::Unproven => {
                         let text = self.expr_text(control);
@@ -5137,7 +5143,10 @@ impl Owner<'_> {
                         } else {
                             let help = match operator {
                                 Some(op @ ("-" | "~"))
-                                    if matches!(self.ast.expr(call).kind, ExprKind::Unary { .. }) =>
+                                    if matches!(
+                                        self.ast.expr(call).kind,
+                                        ExprKind::Unary { .. }
+                                    ) =>
                                 {
                                     format!("write `{op}(mv {text})`")
                                 }

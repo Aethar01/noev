@@ -234,7 +234,10 @@ pub fn eval(rt: &mut NoevRuntime, op: StdOp, mut args: Vec<Value>) -> Result<Val
         }
         StrChars => {
             let s = expect_str(&args[0])?;
-            let chars: Vec<Value> = s.chars().map(|c| Value::Str(c.to_string().into())).collect();
+            let chars: Vec<Value> = s
+                .chars()
+                .map(|c| Value::Str(c.to_string().into()))
+                .collect();
             Ok(new_vec(chars))
         }
         StrReplace => {

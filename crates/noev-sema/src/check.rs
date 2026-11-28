@@ -959,8 +959,12 @@ impl<'a> Checker<'a> {
             }
             if Some(ast.module(self.module).package) == ast.std_package() {
                 match ast.name(name) {
-                    "FnOnce" => self.t.types.fn_traits[crate::ty::FnKind::FnOnce as usize] = Some(id.0),
-                    "FnMut" => self.t.types.fn_traits[crate::ty::FnKind::FnMut as usize] = Some(id.0),
+                    "FnOnce" => {
+                        self.t.types.fn_traits[crate::ty::FnKind::FnOnce as usize] = Some(id.0)
+                    }
+                    "FnMut" => {
+                        self.t.types.fn_traits[crate::ty::FnKind::FnMut as usize] = Some(id.0)
+                    }
                     "Fn" => self.t.types.fn_traits[crate::ty::FnKind::Fn as usize] = Some(id.0),
                     "Iterator" => self.t.types.iter_trait = Some(id.0),
                     _ => {}
@@ -1303,7 +1307,10 @@ impl<'a> Checker<'a> {
                     // Finished `impl`s are found through `self.t.impls`.
                     self.impl_assoc.clear();
                 }
-                ItemKind::Use(_) | ItemKind::Type { .. } | ItemKind::Const { .. } | ItemKind::Error => {}
+                ItemKind::Use(_)
+                | ItemKind::Type { .. }
+                | ItemKind::Const { .. }
+                | ItemKind::Error => {}
             }
             self.type_params.clear();
         }
@@ -1330,7 +1337,10 @@ impl<'a> Checker<'a> {
                 );
             }
             if !self.t.types.is_wildcard(resolved_ty) && self.t.types.has_ref(resolved_ty) {
-                self.error(ast.ty(ty).span, "a `const` item cannot contain a reference type");
+                self.error(
+                    ast.ty(ty).span,
+                    "a `const` item cannot contain a reference type",
+                );
             }
             let int_val = if resolved_ty == Ty::INT {
                 self.eval_const_int(item)
@@ -1856,7 +1866,8 @@ impl<'a> Checker<'a> {
                 if k >= needed
                     && let Some(tid) = self.t.types.fn_traits[k as usize]
                     && let Some(&fixed) =
-                        self.param_assoc.get(&(base, TraitId(tid), key.2.clone(), name))
+                        self.param_assoc
+                            .get(&(base, TraitId(tid), key.2.clone(), name))
                 {
                     return fixed;
                 }
@@ -2286,7 +2297,10 @@ impl<'a> Checker<'a> {
                     }
                     _ => {
                         let name = self.name(adj_sym).to_string();
-                        self.error(span, format!("cannot find custom adjoint function `{name}`"));
+                        self.error(
+                            span,
+                            format!("cannot find custom adjoint function `{name}`"),
+                        );
                     }
                 }
             }
@@ -2811,7 +2825,10 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let Some(v) = self.eval_const_int(item) else {
-                    self.error(expr.span, "this constant cannot be evaluated as an integer size");
+                    self.error(
+                        expr.span,
+                        "this constant cannot be evaluated as an integer size",
+                    );
                     return None;
                 };
                 if v < 0 {
@@ -3185,8 +3202,12 @@ impl<'a> Checker<'a> {
     fn check_bodies(&mut self) {
         let ast = self.ast;
         // Check module-level `const` initialisers.
-        let const_items: Vec<(ItemId, ConstInfo)> =
-            self.t.consts.iter().map(|(&id, &info)| (id, info)).collect();
+        let const_items: Vec<(ItemId, ConstInfo)> = self
+            .t
+            .consts
+            .iter()
+            .map(|(&id, &info)| (id, info))
+            .collect();
         for (_item, info) in const_items {
             self.module = info.module;
             self.type_params.clear();
@@ -3479,7 +3500,10 @@ impl<'a> Checker<'a> {
                 if let Some(ctx) = self.loop_stack.last().copied() {
                     if let Some(val) = value {
                         if !ctx.can_value {
-                            self.error(stmt.span, "`break` with a value is only allowed in a `loop`");
+                            self.error(
+                                stmt.span,
+                                "`break` with a value is only allowed in a `loop`",
+                            );
                             self.expr(val, Expect::None);
                         } else {
                             let expect = ctx.ty.map(Expect::Ty).unwrap_or(ctx.expect);
@@ -4386,7 +4410,8 @@ impl<'a> Checker<'a> {
                                     self.ast.expr(iter).span,
                                     "cannot iterate by value over a `Vec` of non-`Copy` elements",
                                 )
-                                .help = Some("iterate by index instead: `for i in 0..v.len()`".into());
+                                .help =
+                                    Some("iterate by index instead: `for i in 0..v.len()`".into());
                             }
                             elem
                         }
@@ -4509,23 +4534,28 @@ impl<'a> Checker<'a> {
             self.error(span, "`?` cannot be used inside a `with`/`do` block");
         } else if self.in_adj > 0 {
             self.error(span, "`?` cannot be used inside an `adj` block");
-        } else if self
-            .closure_stack
-            .last()
-            .is_some_and(|c| c.unannotated_ret)
-        {
+        } else if self.closure_stack.last().is_some_and(|c| c.unannotated_ret) {
             self.error(
                 span,
                 "`?` inside a closure requires an explicit `Option` or `Result` return type",
             )
-            .help = Some("annotate the closure's return type, e.g. `|x| -> Option<Int> { … }`".into());
+            .help =
+                Some("annotate the closure's return type, e.g. `|x| -> Option<Int> { … }`".into());
             return Ty::ERROR;
         }
         if self.t.types.is_wildcard(ty) {
             return Ty::ERROR;
         }
-        let option_id = self.ast.symbols.get("Option").and_then(|s| self.std_enums.get(&s).copied());
-        let result_id = self.ast.symbols.get("Result").and_then(|s| self.std_enums.get(&s).copied());
+        let option_id = self
+            .ast
+            .symbols
+            .get("Option")
+            .and_then(|s| self.std_enums.get(&s).copied());
+        let result_id = self
+            .ast
+            .symbols
+            .get("Result")
+            .and_then(|s| self.std_enums.get(&s).copied());
         let enum_info = |t: Ty| -> Option<(Option<StructId>, Vec<Ty>)> {
             let TyKind::Struct(s) = *self.t.types.kind(t) else {
                 return None;
@@ -5113,7 +5143,7 @@ impl<'a> Checker<'a> {
     /// The help for a standard-library name used without its `use`, if it is one.
     fn std_help(&self, name: Symbol) -> Option<String> {
         let text = self.name(name);
-        let module = resolve::std_module_of(text).or_else(|| match text {
+        let module = resolve::std_module_of(text).or(match text {
             "From" => Some("convert"),
             "Iterator" => Some("iter"),
             "Map" | "Set" => Some("collections"),
@@ -5169,7 +5199,10 @@ impl<'a> Checker<'a> {
         if let Some(info) = self.t.consts.get(&item) {
             return info.int_val;
         }
-        let ItemKind::Const { value, name_span, .. } = self.ast.item(item).kind else {
+        let ItemKind::Const {
+            value, name_span, ..
+        } = self.ast.item(item).kind
+        else {
             return None;
         };
         if self.resolving_consts.contains(&item) {
@@ -7773,7 +7806,10 @@ impl<'a> Checker<'a> {
         let given = self.ast.list(self.ast.path_args(callee)).to_vec();
         let k = if !given.is_empty() {
             if given.len() != 1 {
-                self.error(span, "`split` takes 1 size argument, as in `split::<2>(mv r)`");
+                self.error(
+                    span,
+                    "`split` takes 1 size argument, as in `split::<2>(mv r)`",
+                );
                 return Ty::ERROR;
             }
             let size = self.resolve_type_arg(given[0]);
@@ -7793,12 +7829,18 @@ impl<'a> Checker<'a> {
                 TyKind::Array(_, n) => self.t.types.intern(TyKind::Size(n)),
                 TyKind::SizedArray(_, k) => k,
                 _ => {
-                    self.error(span, "cannot tell where to split the array; write `split::<K>(…)`");
+                    self.error(
+                        span,
+                        "cannot tell where to split the array; write `split::<K>(…)`",
+                    );
                     return Ty::ERROR;
                 }
             }
         } else {
-            self.error(span, "cannot tell where to split the array; write `split::<K>(…)`");
+            self.error(
+                span,
+                "cannot tell where to split the array; write `split::<K>(…)`",
+            );
             return Ty::ERROR;
         };
         if self.t.types.is_wildcard(k) {
@@ -7899,7 +7941,9 @@ impl<'a> Checker<'a> {
                 return Ty::ERROR;
             }
         };
-        if elem_a != elem_b && !self.t.types.is_wildcard(elem_a) && !self.t.types.is_wildcard(elem_b)
+        if elem_a != elem_b
+            && !self.t.types.is_wildcard(elem_a)
+            && !self.t.types.is_wildcard(elem_b)
         {
             let message = format!(
                 "cannot concatenate arrays of {} and {}",
@@ -8046,10 +8090,9 @@ impl<'a> Checker<'a> {
         for (outer, inner, ty, cspan) in ctx.captures {
             let (mutated, moved) = self.scan_capture_usage(body, inner);
             let lin = self.t.types.linearity(ty);
-            let (mode, field_ty) = if (moved || is_move) && lin == Kind::Linear {
-                kind = crate::ty::FnKind::FnOnce;
-                (CaptureMode::Move, ty)
-            } else if moved && lin != Kind::Copyable {
+            let (mode, field_ty) = if ((moved || is_move) && lin == Kind::Linear)
+                || (moved && lin != Kind::Copyable)
+            {
                 kind = crate::ty::FnKind::FnOnce;
                 (CaptureMode::Move, ty)
             } else if is_move {
@@ -8179,13 +8222,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn scan_expr_usage(
-        &self,
-        expr: ExprId,
-        inner: LocalId,
-        mutated: &mut bool,
-        moved: &mut bool,
-    ) {
+    fn scan_expr_usage(&self, expr: ExprId, inner: LocalId, mutated: &mut bool, moved: &mut bool) {
         if self.t.adjust[expr.index()] == (Adjust::Lend { mutable: true })
             && self.place_is_local(expr, inner)
         {

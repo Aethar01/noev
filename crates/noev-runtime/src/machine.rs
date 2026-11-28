@@ -850,7 +850,9 @@ impl Machine<'_> {
                 }
                 let handles: Vec<NoevQubit> = qubits.into_iter().map(NoevQubit).collect();
                 if negated.is_empty() {
-                    unsafe { cabi::noev_rt_ctrl_push(&mut self.rt, handles.as_ptr(), handles.len()) };
+                    unsafe {
+                        cabi::noev_rt_ctrl_push(&mut self.rt, handles.as_ptr(), handles.len())
+                    };
                     Ok(())
                 } else {
                     let mut neg_qubits = Vec::new();
@@ -1532,7 +1534,8 @@ impl Machine<'_> {
                                 merged.push(o.clone());
                             }
                         }
-                        merged.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+                        merged
+                            .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
                         Value::Distribution(std::rc::Rc::new(crate::value::Distribution {
                             shots: dist.shots + other.shots,
                             outcomes: merged,

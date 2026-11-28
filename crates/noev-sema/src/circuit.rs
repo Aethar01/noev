@@ -1383,7 +1383,8 @@ impl<'a> Walker<'a> {
                         guard_tainted = self.expr(g, before);
                         if guard_tainted && before {
                             self.info.feedback = true;
-                            let result = self.recordable_control(id, g, &[Node::Expr(arm.body)], false);
+                            let result =
+                                self.recordable_control(id, g, &[Node::Expr(arm.body)], false);
                             self.control(id, result);
                         }
                     }

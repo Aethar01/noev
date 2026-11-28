@@ -175,7 +175,17 @@ impl TokenKind {
         use TokenKind::*;
         matches!(
             self,
-            Ident | Int | Float | Imag | Ket | Str | True | False | SelfValue | RParen | RBracket
+            Ident
+                | Int
+                | Float
+                | Imag
+                | Ket
+                | Str
+                | True
+                | False
+                | SelfValue
+                | RParen
+                | RBracket
                 | Question
         )
     }

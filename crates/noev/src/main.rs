@@ -542,7 +542,9 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::New { name, lib } => scaffold_package(&PathBuf::from(&name), Some(&name), lib, true),
+        Command::New { name, lib } => {
+            scaffold_package(&PathBuf::from(&name), Some(&name), lib, true)
+        }
         Command::Init { path, lib } => scaffold_package(&path, None, lib, false),
         Command::Expand { file, messages } => {
             match front_end(&file, None, TargetCheck::None, messages.message_format) {
@@ -1115,7 +1117,6 @@ fn build_object(
     ExitCode::from(2)
 }
 
-
 #[cfg(any(feature = "cranelift", feature = "llvm"))]
 fn build_binary(
     file: &Path,
@@ -1182,7 +1183,6 @@ fn build_binary(
     );
     ExitCode::from(2)
 }
-
 
 /// The simulator `noev run` uses for `spec` (`"ketrs"` or `"ketrs:<device>"`), configured
 /// with circuit optimization level `opt_level`, if this build has `ketrs`.
@@ -2124,7 +2124,12 @@ fn run_tests_compiled(
     ExitCode::from(2)
 }
 
-fn scaffold_package(dir: &Path, explicit_name: Option<&str>, lib: bool, create_dir: bool) -> ExitCode {
+fn scaffold_package(
+    dir: &Path,
+    explicit_name: Option<&str>,
+    lib: bool,
+    create_dir: bool,
+) -> ExitCode {
     let raw_name = match explicit_name {
         Some(n) => n.to_string(),
         None => {
@@ -2172,13 +2177,19 @@ fn scaffold_package(dir: &Path, explicit_name: Option<&str>, lib: bool, create_d
             return ExitCode::from(1);
         }
         if let Err(e) = std::fs::create_dir_all(dir) {
-            anstream::eprintln!("{ERROR}error:{ERROR:#} cannot create `{}`: {e}", dir.display());
+            anstream::eprintln!(
+                "{ERROR}error:{ERROR:#} cannot create `{}`: {e}",
+                dir.display()
+            );
             return ExitCode::from(1);
         }
     } else if !dir.exists()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
-        anstream::eprintln!("{ERROR}error:{ERROR:#} cannot create `{}`: {e}", dir.display());
+        anstream::eprintln!(
+            "{ERROR}error:{ERROR:#} cannot create `{}`: {e}",
+            dir.display()
+        );
         return ExitCode::from(1);
     }
 
@@ -2207,9 +2218,8 @@ fn scaffold_package(dir: &Path, explicit_name: Option<&str>, lib: bool, create_d
         return ExitCode::from(1);
     }
 
-    let manifest = format!(
-        "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
-    );
+    let manifest =
+        format!("[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
     if let Err(e) = std::fs::write(&manifest_path, manifest) {
         anstream::eprintln!(
             "{ERROR}error:{ERROR:#} cannot write `{}`: {e}",
@@ -2336,7 +2346,7 @@ fn expand_source(checked: &Checked) {
             edits.push((pos, if mutable { "mut " } else { "ref " }));
         }
 
-        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        edits.sort_by_key(|a| std::cmp::Reverse(a.0));
         edits.dedup_by_key(|e| e.0);
 
         let mut out = file.text.clone();
@@ -2399,7 +2409,10 @@ fn run_fmt(check: bool, paths: &[PathBuf]) -> ExitCode {
         let src = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                anstream::eprintln!("{ERROR}error:{ERROR:#} cannot read `{}`: {e}", path.display());
+                anstream::eprintln!(
+                    "{ERROR}error:{ERROR:#} cannot read `{}`: {e}",
+                    path.display()
+                );
                 had_error = true;
                 continue;
             }

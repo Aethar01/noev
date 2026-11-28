@@ -80,7 +80,10 @@ fn extract_file_items(file: &SourceFile, ast: &Ast) -> Vec<DocItem> {
         match item.kind {
             ItemKind::Fn(fn_id) => {
                 let decl = ast.function(fn_id);
-                if matches!(decl.test, noev_syntax::ast::TestKind::Pass | noev_syntax::ast::TestKind::Fail(_)) {
+                if matches!(
+                    decl.test,
+                    noev_syntax::ast::TestKind::Pass | noev_syntax::ast::TestKind::Fail(_)
+                ) {
                     continue;
                 }
                 let sig = extract_header(&file.text, item.span, file_start);
@@ -102,7 +105,8 @@ fn extract_file_items(file: &SourceFile, ast: &Ast) -> Vec<DocItem> {
                 let mut members = Vec::new();
                 for f in ast.list(fields) {
                     if in_file(f.span) {
-                        let mdoc = leading_doc_comments(&file.text, (f.span.start - file_start) as usize);
+                        let mdoc =
+                            leading_doc_comments(&file.text, (f.span.start - file_start) as usize);
                         let msig = slice_trimmed(&file.text, f.span, file_start);
                         members.push((msig, mdoc));
                     }
@@ -110,7 +114,10 @@ fn extract_file_items(file: &SourceFile, ast: &Ast) -> Vec<DocItem> {
                 for &m_id in ast.list(methods) {
                     let decl = ast.function(m_id);
                     if in_file(decl.span) {
-                        let mdoc = leading_doc_comments(&file.text, (decl.span.start - file_start) as usize);
+                        let mdoc = leading_doc_comments(
+                            &file.text,
+                            (decl.span.start - file_start) as usize,
+                        );
                         let msig = extract_header(&file.text, decl.span, file_start);
                         members.push((msig, mdoc));
                     }
@@ -133,7 +140,8 @@ fn extract_file_items(file: &SourceFile, ast: &Ast) -> Vec<DocItem> {
                 let mut members = Vec::new();
                 for v in ast.list(variants) {
                     if in_file(v.span) {
-                        let mdoc = leading_doc_comments(&file.text, (v.span.start - file_start) as usize);
+                        let mdoc =
+                            leading_doc_comments(&file.text, (v.span.start - file_start) as usize);
                         let msig = slice_trimmed(&file.text, v.span, file_start);
                         members.push((msig, mdoc));
                     }
@@ -141,7 +149,10 @@ fn extract_file_items(file: &SourceFile, ast: &Ast) -> Vec<DocItem> {
                 for &m_id in ast.list(methods) {
                     let decl = ast.function(m_id);
                     if in_file(decl.span) {
-                        let mdoc = leading_doc_comments(&file.text, (decl.span.start - file_start) as usize);
+                        let mdoc = leading_doc_comments(
+                            &file.text,
+                            (decl.span.start - file_start) as usize,
+                        );
                         let msig = extract_header(&file.text, decl.span, file_start);
                         members.push((msig, mdoc));
                     }
@@ -160,7 +171,10 @@ fn extract_file_items(file: &SourceFile, ast: &Ast) -> Vec<DocItem> {
                 for &m_id in ast.list(fns) {
                     let decl = ast.function(m_id);
                     if in_file(decl.span) {
-                        let mdoc = leading_doc_comments(&file.text, (decl.span.start - file_start) as usize);
+                        let mdoc = leading_doc_comments(
+                            &file.text,
+                            (decl.span.start - file_start) as usize,
+                        );
                         let msig = extract_header(&file.text, decl.span, file_start);
                         members.push((msig, mdoc));
                     }
@@ -313,7 +327,11 @@ fn render_html(sections: &[(String, Vec<DocItem>)]) -> String {
                 item.kind,
                 escape_html(&item.name)
             );
-            let _ = writeln!(out, "<pre><code>{}</code></pre>", escape_html(&item.signature));
+            let _ = writeln!(
+                out,
+                "<pre><code>{}</code></pre>",
+                escape_html(&item.signature)
+            );
             if !item.docs.is_empty() {
                 let _ = writeln!(
                     out,

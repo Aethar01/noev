@@ -896,7 +896,10 @@ fn borrow_annotations() {
 #[test]
 fn negative_ctrl_controls() {
     assert_eq!(expr("ctrl !a { b.x() }"), "(ctrl !a)");
-    assert_eq!(expr("ctrl !a, b, !r[0] { c.x() }"), "(ctrl !a b !(index r 0))");
+    assert_eq!(
+        expr("ctrl !a, b, !r[0] { c.x() }"),
+        "(ctrl !a b !(index r 0))"
+    );
 }
 
 #[test]

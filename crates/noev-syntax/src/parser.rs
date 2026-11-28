@@ -757,9 +757,7 @@ impl Parser<'_> {
             }
         }
         if (adj_fn.is_some() || ctrl_fn.is_some()) && !(is_unsafe && is_rev) {
-            let clause_span = adj_fn
-                .or(ctrl_fn)
-                .map_or(name_span, |(_, s)| s);
+            let clause_span = adj_fn.or(ctrl_fn).map_or(name_span, |(_, s)| s);
             self.error(
                 clause_span,
                 "custom `adj` or `ctrl` clauses are only allowed on `unsafe rev fn`",

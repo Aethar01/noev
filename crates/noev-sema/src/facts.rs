@@ -526,7 +526,10 @@ pub fn below(facts: &[Fact], x: &Linear, y: &Linear) -> bool {
     // then `terms + dc ≤ -1` (handles `j < N - K`, `j < N + M`, `0 <= 2 * N - K`, etc.).
     if facts.iter().any(|fact| match fact {
         Fact::NonPositive(f) => {
-            f.terms == d.terms && f.constant.checked_sub(1).is_some_and(|lim| d.constant <= lim)
+            f.terms == d.terms
+                && f.constant
+                    .checked_sub(1)
+                    .is_some_and(|lim| d.constant <= lim)
         }
         Fact::NonZero(_) => false,
     }) {
