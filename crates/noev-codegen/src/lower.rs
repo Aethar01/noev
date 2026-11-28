@@ -2185,7 +2185,9 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                 Ok(())
             }
             Rvalue::Format(parts) => self.lower_format(dst_addr, parts),
-            Rvalue::Dist(method, ops, elem) => self.lower_dist(dst_addr, *method, ops, *elem),
+            Rvalue::Dist(method, ops, elem) => {
+                self.lower_dist(dst_addr, dst_ty, *method, ops, *elem)
+            }
             Rvalue::Variant(tag, ops) => {
                 let Some(dst) = dst_addr else { return Ok(()) };
                 let t = self.builder.ins().iconst(types::I32, i64::from(*tag));
@@ -3742,6 +3744,7 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
     fn lower_dist(
         &mut self,
         dst_addr: Option<ClifValue>,
+        dst_ty: Ty,
         method: DistMethod,
         ops: &[Operand],
         elem: Ty,
@@ -3822,6 +3825,48 @@ impl<'a, 'b, 'p> FnLowerer<'a, 'b, 'p> {
                     Some(types::I8),
                 )?;
                 let call = self.call_clif(id, &[self.rt_val, dist, out_ptr, dptr]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+            }
+            DistMethod::Len => {
+                let id = self.rt_imports.get(
+                    self.module,
+                    "noev_rt_dist_len",
+                    &[self.ptr_ty, types::I64],
+                    Some(types::I64),
+                )?;
+                let call = self.call_clif(id, &[self.rt_val, dist]);
+                let n = self.builder.inst_results(call)[0];
+                if let Some(dst) = dst_addr {
+                    self.builder.ins().store(MemFlagsData::new(), n, dst, 0);
+                }
+            }
+            DistMethod::Outcomes => {
+                let desc_id =
+                    self.rodata
+                        .type_desc(self.module, self.program, self.layouts, dst_ty)?;
+                let dptr = self.data_addr(desc_id);
+                let out_ptr = dst_addr.unwrap_or_else(|| self.alloc_temp_slot(8, 8));
+                let id = self.rt_imports.get(
+                    self.module,
+                    "noev_rt_dist_outcomes",
+                    &[self.ptr_ty, types::I64, self.ptr_ty, self.ptr_ty],
+                    Some(types::I8),
+                )?;
+                let call = self.call_clif(id, &[self.rt_val, dist, out_ptr, dptr]);
+                let ok = self.builder.inst_results(call)[0];
+                self.check_ok(ok);
+            }
+            DistMethod::Combine => {
+                let other = self.eval_scalar(&ops[1])?;
+                let out_ptr = dst_addr.unwrap_or_else(|| self.alloc_temp_slot(8, 8));
+                let id = self.rt_imports.get(
+                    self.module,
+                    "noev_rt_dist_combine",
+                    &[self.ptr_ty, types::I64, types::I64, self.ptr_ty],
+                    Some(types::I8),
+                )?;
+                let call = self.call_clif(id, &[self.rt_val, dist, other, out_ptr]);
                 let ok = self.builder.inst_results(call)[0];
                 self.check_ok(ok);
             }

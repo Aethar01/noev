@@ -2263,7 +2263,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
             }
             Rvalue::Format(parts) => self.emit_format(dst_addr.as_deref(), parts),
             Rvalue::Dist(method, ops, elem) => {
-                self.emit_dist(dst_addr.as_deref(), *method, ops, *elem)
+                self.emit_dist(dst_addr.as_deref(), dst_ty, *method, ops, *elem)
             }
             Rvalue::Variant(tag, ops) => {
                 let Some(dst) = dst_addr else { return Ok(()) };
@@ -3816,6 +3816,7 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
     fn emit_dist(
         &mut self,
         dst_addr: Option<&str>,
+        dst_ty: Ty,
         method: DistMethod,
         ops: &[Operand],
         elem: Ty,
@@ -3882,6 +3883,54 @@ impl<'a, 'p> FnEmitter<'a, 'p> {
                 let _ = writeln!(
                     self.body,
                     "  {ok} = call i8 @noev_rt_dist_most_likely(ptr %rt, i64 {dist}, ptr {out_ptr}, ptr {desc})"
+                );
+                self.check_ok(&ok);
+            }
+            DistMethod::Len => {
+                self.declare(
+                    "noev_rt_dist_len",
+                    "declare i64 @noev_rt_dist_len(ptr, i64)",
+                );
+                let n = self.fresh();
+                let _ = writeln!(
+                    self.body,
+                    "  {n} = call i64 @noev_rt_dist_len(ptr %rt, i64 {dist})"
+                );
+                if let Some(dst) = dst_addr {
+                    let _ = writeln!(self.body, "  store i64 {n}, ptr {dst}, align 8");
+                }
+            }
+            DistMethod::Outcomes => {
+                let desc = self.globals.type_desc(self.program, self.layouts, dst_ty);
+                let out_ptr = match dst_addr {
+                    Some(d) => d.to_string(),
+                    None => self.alloca_bytes(8, 8),
+                };
+                self.declare(
+                    "noev_rt_dist_outcomes",
+                    "declare i8 @noev_rt_dist_outcomes(ptr, i64, ptr, ptr)",
+                );
+                let ok = self.fresh();
+                let _ = writeln!(
+                    self.body,
+                    "  {ok} = call i8 @noev_rt_dist_outcomes(ptr %rt, i64 {dist}, ptr {out_ptr}, ptr {desc})"
+                );
+                self.check_ok(&ok);
+            }
+            DistMethod::Combine => {
+                let other = self.eval_scalar(&ops[1])?;
+                let out_ptr = match dst_addr {
+                    Some(d) => d.to_string(),
+                    None => self.alloca_bytes(8, 8),
+                };
+                self.declare(
+                    "noev_rt_dist_combine",
+                    "declare i8 @noev_rt_dist_combine(ptr, i64, i64, ptr)",
+                );
+                let ok = self.fresh();
+                let _ = writeln!(
+                    self.body,
+                    "  {ok} = call i8 @noev_rt_dist_combine(ptr %rt, i64 {dist}, i64 {other}, ptr {out_ptr})"
                 );
                 self.check_ok(&ok);
             }

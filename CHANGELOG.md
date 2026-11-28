@@ -7,6 +7,10 @@ before 1.0.
 
 ## [Unreleased]
 
+### Standard Library
+
+- Added `std::iter::Iterator` and general `for x in iterable` loops (over arrays, `Vec<T>`, and `Iterator` types), `std::collections::{Map, Set}`, `String::chars() -> Vec<String>`, and `Distribution<T>` methods `len()`, `outcomes() -> Vec<(T, Int)>`, and `combine(other)`.
+
 ### Language
 
 - Added per-monomorphisation circuit analysis (so generic runs calling concrete circuit-compatible trait `impl`s compile as circuits rather than falling back to shot-by-shot) and `unsafe rev fn` with custom `adj = inv_fn` and `ctrl = ctrl_fn` implementations across the spec, compiler, IR, native codegen, and Tree-sitter.

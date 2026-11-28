@@ -122,6 +122,18 @@ pub fn builtin(b: Builtin) -> (String, String) {
                 "fn most_likely(ref self) -> T",
                 "The most frequent result; the smallest one on a tie.",
             ),
+            DistMethod::Len => (
+                "fn len(ref self) -> Int",
+                "The number of distinct outcomes observed in the distribution.",
+            ),
+            DistMethod::Outcomes => (
+                "fn outcomes(ref self) -> Vec<(T, Int)>",
+                "Returns all `(outcome, count)` pairs sorted most frequent first.",
+            ),
+            DistMethod::Combine => (
+                "fn combine(ref self, other: Distribution<T>) -> Distribution<T>",
+                "Combines the shot counts of two distributions of the same outcome type.",
+            ),
         },
         Builtin::Print { stderr: false } => (
             "fn print(values…)",

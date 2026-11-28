@@ -780,6 +780,10 @@ impl TargetWalker<'_> {
                 self.expr(end);
                 self.block(body);
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                self.expr(iter);
+                self.block(body);
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in self.ast.list(arms) {
@@ -1077,6 +1081,10 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 } => {
                     stack_exprs.push(start);
                     stack_exprs.push(end);
+                    stack_blocks.push(body);
+                }
+                ExprKind::ForEach { iter, body, .. } => {
+                    stack_exprs.push(iter);
                     stack_blocks.push(body);
                 }
                 ExprKind::Match { scrutinee, arms } => {

@@ -296,7 +296,7 @@ used (see [ownership.md](ownership.md) §2).
 
 ```ebnf
 if_expr     = "if" expr_no_struct block [ "else" ( block | if_expr ) ] ;
-for_expr    = "for" IDENT "in" expr_no_struct ( ".." | "..=" ) expr_no_struct block ;
+for_expr    = "for" IDENT "in" expr_no_struct [ ( ".." | "..=" ) expr_no_struct ] block ;
 while_expr  = "while" expr_no_struct block ;
 loop_expr   = "loop" block ;
 sample_expr = "sample" expr_no_struct block ;

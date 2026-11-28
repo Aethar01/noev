@@ -2514,6 +2514,7 @@ impl Builder<'_> {
                 body,
                 ..
             } => self.for_loop(id, start, end, inclusive, body),
+            ExprKind::ForEach { iter, body, .. } => self.for_each_loop(id, iter, body),
             ExprKind::Ctrl { controls, body } => {
                 let mut places = Vec::new();
                 let mut negated = Vec::new();
@@ -2532,6 +2533,198 @@ impl Builder<'_> {
                 self.block_into(body, None);
                 self.ctrl_stack.pop();
                 self.push(Stmt::CtrlPop);
+            }
+        }
+    }
+
+    /// Lowers `for x in iterable { … }` for arrays, `Vec<T>`, and `std::iter::Iterator`.
+    fn for_each_loop(&mut self, id: ExprId, iter: ExprId, body: ast::BlockId) {
+        let Res::Local(var_local) = self.typed.res[id.index()] else {
+            return;
+        };
+        let iter_ty = self.ty(iter);
+        let base_ty = self.types.deref(iter_ty);
+        let var_ir = self.declare(var_local);
+        let var_place = Place::local(var_ir);
+        let mark = self.linear_scope.len();
+
+        match *self.types.kind(base_ty) {
+            TyKind::Array(_, len) => {
+                let arr_place = self.qubit_place(iter);
+                let idx = self.temp(Ty::INT);
+                self.assign(idx.clone(), Rvalue::Use(Operand::Const(Const::Int(0))));
+                let head = self.new_block();
+                let body_block = self.new_block();
+                let step = self.new_block();
+                let exit = self.new_block();
+                self.terminate_into(Terminator::Goto(head), head);
+                let cond = self.temp(Ty::BOOL);
+                self.assign(
+                    cond.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Lt,
+                        Operand::Copy(idx.clone()),
+                        Operand::Const(Const::Int(len as i64)),
+                    ),
+                );
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: Operand::Copy(cond),
+                        then: body_block,
+                        otherwise: exit,
+                        control: None,
+                    },
+                    body_block,
+                );
+                let elem_place = arr_place.with(Proj::Index(Operand::Copy(idx.clone())));
+                self.assign(var_place, Rvalue::Use(Operand::Copy(elem_place)));
+                self.loops.push((step, exit, mark, None));
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(step), step);
+                self.assign(
+                    idx.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Add,
+                        Operand::Copy(idx),
+                        Operand::Const(Const::Int(1)),
+                    ),
+                );
+                self.terminate_into(Terminator::Goto(head), exit);
+            }
+            TyKind::Vec(_) => {
+                let v_op = self.value_operand(iter);
+                let vec_tmp = self.temp(base_ty);
+                self.assign(vec_tmp.clone(), Rvalue::Use(v_op));
+                let len_tmp = self.temp(Ty::INT);
+                self.push(Stmt::StdCall {
+                    op: StdOp::VecLen,
+                    args: vec![(Operand::Copy(vec_tmp.clone()), base_ty)],
+                    dest: Some((len_tmp.clone(), Ty::INT)),
+                });
+                let idx = self.temp(Ty::INT);
+                self.assign(idx.clone(), Rvalue::Use(Operand::Const(Const::Int(0))));
+                let head = self.new_block();
+                let body_block = self.new_block();
+                let step = self.new_block();
+                let exit = self.new_block();
+                self.terminate_into(Terminator::Goto(head), head);
+                let cond = self.temp(Ty::BOOL);
+                self.assign(
+                    cond.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Lt,
+                        Operand::Copy(idx.clone()),
+                        Operand::Copy(len_tmp),
+                    ),
+                );
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: Operand::Copy(cond),
+                        then: body_block,
+                        otherwise: exit,
+                        control: None,
+                    },
+                    body_block,
+                );
+                let elem_ty = self.local_ty(var_local);
+                self.push(Stmt::StdCall {
+                    op: StdOp::VecIndex,
+                    args: vec![
+                        (Operand::Copy(vec_tmp), base_ty),
+                        (Operand::Copy(idx.clone()), Ty::INT),
+                    ],
+                    dest: Some((var_place, elem_ty)),
+                });
+                self.loops.push((step, exit, mark, None));
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(step), step);
+                self.assign(
+                    idx.clone(),
+                    Rvalue::Binary(
+                        ast::BinaryOp::Add,
+                        Operand::Copy(idx),
+                        Operand::Const(Const::Int(1)),
+                    ),
+                );
+                self.terminate_into(Terminator::Goto(head), exit);
+            }
+            _ => {
+                // `std::iter::Iterator::next(mut self) -> Option<Item>`
+                let Some(Callee::Fn(next_fn)) = self.typed.callees[id.index()] else {
+                    return;
+                };
+                let func = self.func(next_fn, id);
+                let it_place = self.temp(base_ty);
+                self.expr_into(iter, Some(it_place.clone()));
+                let mut_it_ty = self.types.reference(true, base_ty);
+                let mut_it_ref = self.temp(mut_it_ty);
+                let targs: Vec<Ty> = self
+                    .typed
+                    .type_args
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| self.subst(t))
+                    .collect();
+                let opt_ty = self.types.subst(
+                    self.typed.fns[next_fn.index()].sig.ret,
+                    &self.typed.fns[next_fn.index()].generics,
+                    &targs,
+                );
+                let opt_ty = noev_sema::check::normalize(&self.typed.impls, self.types, opt_ty);
+                let opt_tmp = self.temp(opt_ty);
+                let head = self.new_block();
+                let check = self.new_block();
+                let body_block = self.new_block();
+                let exit = self.new_block();
+                self.terminate_into(Terminator::Goto(head), head);
+                self.assign(
+                    mut_it_ref.clone(),
+                    Rvalue::Ref {
+                        mutable: true,
+                        place: it_place,
+                    },
+                );
+                self.terminate_into(
+                    Terminator::Call {
+                        func,
+                        args: vec![Operand::Copy(mut_it_ref)],
+                        dest: opt_tmp.clone(),
+                        adjoint: false,
+                        next: check,
+                    },
+                    check,
+                );
+                let tag = self.temp(Ty::INT);
+                self.assign(tag.clone(), Rvalue::Tag(Operand::Copy(opt_tmp.clone())));
+                let is_some = self.compare(Operand::Copy(tag), Operand::Const(Const::Int(0)));
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond: is_some,
+                        then: body_block,
+                        otherwise: exit,
+                        control: None,
+                    },
+                    body_block,
+                );
+                let elem_ty = self.local_ty(var_local);
+                let payload = opt_tmp.with(Proj::Field(0));
+                let payload_op = if self.types.linearity(elem_ty) != noev_sema::ty::Kind::Copyable {
+                    Operand::Move(payload)
+                } else {
+                    Operand::Copy(payload)
+                };
+                self.assign(var_place, Rvalue::Use(payload_op));
+                self.loops.push((head, exit, mark, None));
+                self.block_into(body, None);
+                self.loops.pop();
+                self.diverged = false;
+                self.terminate_into(Terminator::Goto(head), exit);
             }
         }
     }

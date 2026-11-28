@@ -100,6 +100,7 @@ pub enum StdOp {
     StrRepeat = 37,
     StrJoin = 38,
     StrConcat = 39,
+    StrChars = 48,
     // std::io
     IoStdout = 40,
     IoStderr = 41,
@@ -173,6 +174,7 @@ impl StdOp {
             37 => StrRepeat,
             38 => StrJoin,
             39 => StrConcat,
+            48 => StrChars,
             40 => IoStdout,
             41 => IoStderr,
             42 => IoStdin,
@@ -253,6 +255,7 @@ impl StdOp {
             StrRepeat => "String::repeat",
             StrJoin => "String::join",
             StrConcat => "String::concat",
+            StrChars => "String::chars",
             IoStdout => "std::io::stdout",
             IoStderr => "std::io::stderr",
             IoStdin => "std::io::stdin",
@@ -351,6 +354,12 @@ pub enum DistMethod {
     Probability,
     /// `most_likely() -> T`
     MostLikely,
+    /// `len() -> Int`: number of distinct outcomes observed.
+    Len,
+    /// `outcomes() -> Vec<(T, Int)>`: `(outcome, count)` pairs, most frequent first.
+    Outcomes,
+    /// `combine(other: Distribution<T>) -> Distribution<T>`: merges shot counts.
+    Combine,
 }
 
 /// The prelude's gates.
@@ -654,6 +663,13 @@ pub fn method(types: &mut Types, base: Ty, name: &str) -> Option<(Builtin, Sig)>
                 "count" => (DistMethod::Count, vec![elem], Ty::INT),
                 "probability" => (DistMethod::Probability, vec![elem], Ty::FLOAT),
                 "most_likely" => (DistMethod::MostLikely, vec![], elem),
+                "len" => (DistMethod::Len, vec![], Ty::INT),
+                "outcomes" => {
+                    let pair = types.intern(TyKind::Tuple(Box::new([elem, Ty::INT])));
+                    let vec_pair = types.vec_ty(pair);
+                    (DistMethod::Outcomes, vec![], vec_pair)
+                }
+                "combine" => (DistMethod::Combine, vec![base], base),
                 _ => return None,
             };
             Some((

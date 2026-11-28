@@ -1,0 +1,82 @@
+use std::iter::Iterator
+use std::collections::{Map, Set}
+
+struct Counter {
+    cur: Int,
+    end: Int,
+}
+
+impl Iterator for Counter {
+    type Item = Int
+    fn next(mut self) -> Option<Int> {
+        if self.cur < self.end {
+            let v = self.cur
+            self.cur += 1
+            Some(v)
+        } else {
+            None
+        }
+    }
+}
+
+fn main() {
+    // 1. for-each over array
+    let arr = [2, 4, 6]
+    let mut sum = 0
+    for x in arr {
+        sum += x
+    }
+    print(sum)
+
+    // 2. for-each over Vec
+    let mut v = Vec::<Int>::new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    let mut vsum = 0
+    for x in v {
+        vsum += x
+    }
+    print(vsum)
+
+    // 3. for-each over custom Iterator
+    let c = Counter { cur: 1, end: 5 }
+    let mut csum = 0
+    for n in c {
+        csum += n
+    }
+    print(csum)
+
+    // 4. String::chars
+    let chars = "hi!".chars()
+    let mut out = ""
+    for ch in chars {
+        out = out + ch + "."
+    }
+    print(out)
+
+    // 5. Map<K, V> and Set<T>
+    let mut m = Map::<String, Int>::new()
+    let _ = m.insert("a", 1)
+    let _ = m.insert("b", 2)
+    let prev = m.insert("a", 10)
+    print(m.len(), m.contains_key("b"), m.get("a"), prev)
+    let rem = m.remove("b")
+    print(m.len(), rem)
+
+    let mut s = Set::<Int>::new()
+    let added1 = s.insert(5)
+    let added2 = s.insert(5)
+    let _ = s.insert(9)
+    print(s.len(), added1, added2, s.contains(9))
+
+    // 6. Distribution len, outcomes, combine
+    let d1 = sample 10 { |0>.measure() }
+    let d2 = sample 15 { |1>.measure() }
+    let both = d1.combine(d2)
+    print(both.shots(), both.len(), both.most_likely())
+    let pairs = both.outcomes()
+    for p in pairs {
+        print(p.0, p.1)
+    }
+}

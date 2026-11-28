@@ -752,6 +752,10 @@ fn walk_expr(
             children.extend([start, end]);
             blocks.push(body);
         }
+        ExprKind::ForEach { iter, body, .. } => {
+            children.push(iter);
+            blocks.push(body);
+        }
         ExprKind::Ctrl { controls, body } => {
             children.extend(ast.list(controls).iter().map(|c| c.expr));
             blocks.push(body);
@@ -1095,6 +1099,10 @@ impl SelfFieldCollector<'_> {
             } => {
                 self.expr(start, false);
                 self.expr(end, false);
+                self.block(body);
+            }
+            ExprKind::ForEach { iter, body, .. } => {
+                self.expr(iter, false);
                 self.block(body);
             }
             ExprKind::Ctrl { controls, body } => {
@@ -1466,6 +1474,11 @@ impl BorrowInfer<'_> {
                 self.block(body);
                 Vec::new()
             }
+            ExprKind::ForEach { iter, body, .. } => {
+                self.expr(iter);
+                self.block(body);
+                Vec::new()
+            }
             ExprKind::Ctrl { controls, body } => {
                 for &c in ast.list(controls) {
                     self.expr(c.expr);
@@ -1730,6 +1743,10 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                 } => {
                     exprs.push(start);
                     exprs.push(end);
+                    blocks.push(body);
+                }
+                ExprKind::ForEach { iter, body, .. } => {
+                    exprs.push(iter);
                     blocks.push(body);
                 }
                 ExprKind::Ctrl { controls, body } => {
@@ -2154,6 +2171,25 @@ impl LivenessPass<'_> {
                 *live = head;
                 self.expr(end, live);
                 self.expr(start, live);
+            }
+            ExprKind::ForEach { iter, body, .. } => {
+                let exit = live.clone();
+                let mut head = exit.clone();
+                let limit = self.bits.len() + 2;
+                for _ in 0..limit {
+                    self.loops.push((head.clone(), exit.clone()));
+                    let mut body_in = head.clone();
+                    self.block(body, &mut body_in);
+                    self.loops.pop();
+                    let mut new_head = exit.clone();
+                    new_head.union_with(&body_in);
+                    if new_head == head {
+                        break;
+                    }
+                    head = new_head;
+                }
+                *live = head;
+                self.expr(iter, live);
             }
             ExprKind::Ctrl { controls, body } => {
                 self.block(body, live);
@@ -3230,6 +3266,21 @@ impl Owner<'_> {
                     facts::loop_facts(var, start, end, inclusive, &mut new);
                 }
                 self.loop_body(body, new, var);
+                Vec::new()
+            }
+            ExprKind::ForEach { iter, body, .. } => {
+                let iter_use = if self.typed.callees[id.index()].is_some() {
+                    Use::Value
+                } else {
+                    Use::Read
+                };
+                let carried = self.expr(iter, iter_use);
+                let var = match self.typed.res[id.index()] {
+                    Res::Local(local) => Some(local),
+                    _ => None,
+                };
+                self.loop_body(body, Vec::new(), var);
+                self.release(&carried);
                 Vec::new()
             }
             ExprKind::Ctrl { controls, body } => {
@@ -5717,6 +5768,10 @@ fn assigned_locals_in_expr(ast: &Ast, typed: &Typed, expr: ExprId, out: &mut Vec
         } => {
             assigned_locals_in_expr(ast, typed, start, out);
             assigned_locals_in_expr(ast, typed, end, out);
+            assigned_locals_in_block(ast, typed, body, out);
+        }
+        ExprKind::ForEach { iter, body, .. } => {
+            assigned_locals_in_expr(ast, typed, iter, out);
             assigned_locals_in_block(ast, typed, body, out);
         }
         ExprKind::Match { scrutinee, arms } => {

@@ -1501,6 +1501,45 @@ impl Machine<'_> {
                         Value::Float(dist.count(&key(self, 1)?) as f64 / dist.shots as f64)
                     }
                     DistMethod::MostLikely => dist.outcomes[0].value.clone(),
+                    DistMethod::Len => Value::Int(Int::from(dist.outcomes.len() as i64)),
+                    DistMethod::Outcomes => {
+                        let pairs: Vec<Value> = dist
+                            .outcomes
+                            .iter()
+                            .map(|o| {
+                                Value::Aggregate(vec![
+                                    o.value.clone(),
+                                    Value::Int(Int::from(o.count as i64)),
+                                ])
+                            })
+                            .collect();
+                        Value::Vec(std::rc::Rc::new(std::cell::RefCell::new(pairs)))
+                    }
+                    DistMethod::Combine => {
+                        let Value::Distribution(other) = self.operand(&ops[1])? else {
+                            return Err(RuntimeError::new("expected a distribution"));
+                        };
+                        if other.not_run {
+                            return Err(RuntimeError::unknown(
+                                "the program uses the results of a `sample`",
+                            ));
+                        }
+                        let mut merged = dist.outcomes.clone();
+                        for o in &other.outcomes {
+                            if let Some(existing) = merged.iter_mut().find(|e| e.key == o.key) {
+                                existing.count += o.count;
+                            } else {
+                                merged.push(o.clone());
+                            }
+                        }
+                        merged.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+                        Value::Distribution(std::rc::Rc::new(crate::value::Distribution {
+                            shots: dist.shots + other.shots,
+                            outcomes: merged,
+                            not_run: false,
+                            from_circuit: dist.from_circuit && other.from_circuit,
+                        }))
+                    }
                 }
             }
             Rvalue::Format(parts) => {

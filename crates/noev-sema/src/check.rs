@@ -285,6 +285,33 @@ pub fn normalize(impls: &[ImplInfo], types: &mut Types, ty: Ty) -> Ty {
             let inner = normalize(impls, types, inner);
             types.reference(mutable, inner)
         }
+        TyKind::Distribution(elem) => {
+            let elem = normalize(impls, types, elem);
+            types.intern(TyKind::Distribution(elem))
+        }
+        TyKind::Vec(elem) => {
+            let elem = normalize(impls, types, elem);
+            types.intern(TyKind::Vec(elem))
+        }
+        TyKind::ExternCFn { params, ret } => {
+            let params: Box<[Ty]> = params.iter().map(|&t| normalize(impls, types, t)).collect();
+            let ret = normalize(impls, types, ret);
+            types.intern(TyKind::ExternCFn { params, ret })
+        }
+        TyKind::Struct(id) => {
+            let def = &types.structs[id.index()];
+            if def.args.is_empty() {
+                return ty;
+            }
+            let template = def.template.unwrap_or(id);
+            let old = def.args.clone();
+            let args: Vec<Ty> = old.iter().map(|&t| normalize(impls, types, t)).collect();
+            if args == old {
+                return ty;
+            }
+            let id = types.instantiate(template, args);
+            types.struct_ty(id)
+        }
         _ => ty,
     }
 }
@@ -931,6 +958,7 @@ impl<'a> Checker<'a> {
                     "FnOnce" => self.t.types.fn_traits[crate::ty::FnKind::FnOnce as usize] = Some(id.0),
                     "FnMut" => self.t.types.fn_traits[crate::ty::FnKind::FnMut as usize] = Some(id.0),
                     "Fn" => self.t.types.fn_traits[crate::ty::FnKind::Fn as usize] = Some(id.0),
+                    "Iterator" => self.t.types.iter_trait = Some(id.0),
                     _ => {}
                 }
             }
@@ -4306,6 +4334,66 @@ impl<'a> Checker<'a> {
                 self.scope.truncate(mark);
                 Ty::UNIT
             }
+            ExprKind::ForEach { var, iter, body } => {
+                let iter_ty = self.expr(iter, Expect::None);
+                let base = self.t.types.deref(iter_ty);
+                let elem_ty = if self.t.types.is_wildcard(base) {
+                    Ty::ERROR
+                } else {
+                    match *self.t.types.kind(base) {
+                        TyKind::Array(elem, _) | TyKind::SizedArray(elem, _) => {
+                            if self.t.types.linearity(elem) != Kind::Copyable {
+                                self.error(
+                                    self.ast.expr(iter).span,
+                                    "cannot iterate by value over an array of non-`Copy` elements",
+                                )
+                                .help = Some("iterate by index instead: `for i in 0..N`".into());
+                            }
+                            elem
+                        }
+                        TyKind::Vec(elem) => elem,
+                        _ => {
+                            if let Some(iter_id) = self.t.types.iter_trait
+                                && self.implements(base, TraitId(iter_id), None)
+                            {
+                                let next_fn = self.t.traits[iter_id as usize].fns[0];
+                                self.t.callees[id.index()] = Some(Callee::Fn(next_fn));
+                                self.record_call(id, next_fn, vec![base]);
+                                let item_sym = self.t.traits[iter_id as usize].assoc[0].0;
+                                let assoc = self.t.types.intern(TyKind::Assoc {
+                                    base,
+                                    trait_index: iter_id,
+                                    args: Box::new([]),
+                                    name: item_sym,
+                                    copy: false,
+                                });
+                                self.resolve_assoc(assoc)
+                            } else {
+                                let message = format!(
+                                    "{} cannot be iterated over in a `for` loop",
+                                    self.show(base)
+                                );
+                                self.error(self.ast.expr(iter).span, message).help = Some(
+                                    "iterate over a range (`0..n`), an array, a `Vec`, or a type implementing `std::iter::Iterator`".into(),
+                                );
+                                Ty::ERROR
+                            }
+                        }
+                    }
+                };
+                let mark = self.scope.len();
+                let local = self.declare(var, elem_ty, false, expr.span);
+                self.t.res[id.index()] = Res::Local(local);
+                self.loop_stack.push(LoopCtx {
+                    can_value: false,
+                    expect: Expect::None,
+                    ty: None,
+                });
+                self.block(body, Expect::Discard);
+                self.loop_stack.pop();
+                self.scope.truncate(mark);
+                Ty::UNIT
+            }
             ExprKind::Ctrl { controls, body } => {
                 for &control in ast.list(controls) {
                     let control = control.expr;
@@ -4967,7 +5055,12 @@ impl<'a> Checker<'a> {
     /// The help for a standard-library name used without its `use`, if it is one.
     fn std_help(&self, name: Symbol) -> Option<String> {
         let text = self.name(name);
-        let module = resolve::std_module_of(text).or_else(|| (text == "From").then_some("convert"))?;
+        let module = resolve::std_module_of(text).or_else(|| match text {
+            "From" => Some("convert"),
+            "Iterator" => Some("iter"),
+            "Map" | "Set" => Some("collections"),
+            _ => None,
+        })?;
         Some(format!(
             "`{text}` is in `std::{module}`, which the prelude does not import: add \
              `use std::{module}::{text}`"
@@ -6152,11 +6245,7 @@ impl<'a> Checker<'a> {
                 if let [ty_name, name] = *rest
                     && let Some(ty) = self.path_type(at, ty_name, path_span)
                 {
-                    let ty = if self.name(name) == "from" {
-                        self.instantiate_target(ty, callee, expect, path_span)
-                    } else {
-                        ty
-                    };
+                    let ty = self.instantiate_target(ty, callee, expect, path_span);
                     if let Some((callee_kind, sig)) = self.lookup_method(ty, name, path_span) {
                         if let Callee::Fn(f) = callee_kind {
                             self.method_visible(f, path_span);
@@ -7157,6 +7246,10 @@ impl<'a> Checker<'a> {
                         let ret = self.t.types.vec_ty(Ty::STRING);
                         (StrLines, ref_self, vec![], ret)
                     }
+                    "chars" => {
+                        let ret = self.t.types.vec_ty(Ty::STRING);
+                        (StrChars, ref_self, vec![], ret)
+                    }
                     "replace" => (
                         StrReplace,
                         ref_self,
@@ -8042,6 +8135,10 @@ impl<'a> Checker<'a> {
             } => {
                 self.scan_expr_usage(start, inner, mutated, moved);
                 self.scan_expr_usage(end, inner, mutated, moved);
+                self.scan_block_usage(body, inner, mutated, moved);
+            }
+            ExprKind::ForEach { iter, body, .. } => {
+                self.scan_expr_usage(iter, inner, mutated, moved);
                 self.scan_block_usage(body, inner, mutated, moved);
             }
             ExprKind::Match { scrutinee, arms } => {

@@ -88,6 +88,9 @@ A `Distribution<T>` has:
 | `d.count(x: T) -> Int`          | How many runs gave `x`                     |
 | `d.probability(x: T) -> Float`  | `count(x) / shots()`                       |
 | `d.most_likely() -> T`          | The most frequent result (the smallest one, on ties) |
+| `d.len() -> Int`                | Number of distinct outcomes observed       |
+| `d.outcomes() -> Vec<(T, Int)>` | All `(outcome, count)` pairs, most frequent first |
+| `d.combine(other: Distribution<T>) -> Distribution<T>` | Merges shot counts of two distributions |
 
 Printing a distribution lists every outcome with its count and percentage, most frequent
 first, with ties in increasing order: `11  513  51.3%`.

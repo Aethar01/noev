@@ -185,6 +185,9 @@ fn sexp(ast: &Ast, source: &str, id: ExprId) -> String {
                 format!("(for {} {} {})", ast.name(var), e(start), e(end))
             }
         }
+        ExprKind::ForEach { var, iter, .. } => {
+            format!("(foreach {} {})", ast.name(var), e(iter))
+        }
         ExprKind::Ctrl { controls, .. } => {
             let cs: Vec<String> = ast
                 .list(controls)

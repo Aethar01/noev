@@ -732,6 +732,9 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                 } => {
                     out.extend([Node::Expr(start), Node::Expr(end), Node::Block(body)]);
                 }
+                ExprKind::ForEach { iter, body, .. } => {
+                    out.extend([Node::Expr(iter), Node::Block(body)]);
+                }
                 ExprKind::Ctrl { controls, body } => {
                     ast.list(controls)
                         .iter()
@@ -862,6 +865,9 @@ impl<'a> Walker<'a> {
                     ExprKind::While { cond, body }
                     | ExprKind::For {
                         body, start: cond, ..
+                    }
+                    | ExprKind::ForEach {
+                        body, iter: cond, ..
                     } => {
                         let loops = self.contains_quantum(Node::Block(body));
                         self.mark_block(body, later || loops);
@@ -1408,6 +1414,15 @@ impl<'a> Walker<'a> {
             } => {
                 if (self.expr(start, before) | self.expr(end, before)) && before {
                     self.violate(expr.span, "used as a loop bound");
+                }
+                for _ in 0..2 {
+                    self.block(body);
+                }
+                false
+            }
+            ExprKind::ForEach { iter, body, .. } => {
+                if self.expr(iter, before) && before {
+                    self.violate(expr.span, "used as a loop iterable");
                 }
                 for _ in 0..2 {
                     self.block(body);

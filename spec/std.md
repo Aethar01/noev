@@ -223,9 +223,32 @@ and never implicitly copied (use `.clone()` for an explicit copy).
   `substring(start: Int, end: Int) -> Option<String>`, `to_uppercase() -> String`,
   `to_lowercase() -> String`, `repeat(n: Int) -> String`, and `+` concatenation (`a + b`).
 - Splitting, joining, bytes and parsing: `split(sep: String) -> Vec<String>`,
-  `lines() -> Vec<String>`, `String::join(parts: ref Vec<String>, sep: String) -> String`,
+  `lines() -> Vec<String>`, `chars() -> Vec<String>` (Unicode scalar values),
+  `String::join(parts: ref Vec<String>, sep: String) -> String`,
   `as_bytes() -> Vec<u8>`, `String::from_utf8(bytes: ref Vec<u8>) -> Result<String, String>`,
   `parse_int() -> Result<Int, String>`, `parse_float() -> Result<Float, String>`.
+
+### `std::iter::Iterator` and `for x in iter`
+
+```noev
+pub trait Iterator {
+    type Item
+    fn next(mut self) -> Option<Self::Item>
+}
+```
+
+`for x in expr { … }` iterates over ranges (`a..b`, `a..=b`), fixed-size arrays of copyable
+elements (`[T; N]`), `Vec<T>`, and any type implementing `std::iter::Iterator`.
+
+### `std::collections::{Map, Set}`
+
+Affine associative collections for classical keys/elements (`K: Copy + Eq`, `V: Copy`):
+
+- **`Map<K, V>`**: `Map::new()`, `len()`, `is_empty()`, `contains_key(k)`, `get(k) -> Option<V>`,
+  `insert(k, v) -> Option<V>`, `remove(k) -> Option<V>`, `clear()`, `keys() -> Vec<K>`,
+  `values() -> Vec<V>`, `clone()`.
+- **`Set<T>`**: `Set::new()`, `len()`, `is_empty()`, `contains(x)`, `insert(x) -> Bool`,
+  `remove(x) -> Bool`, `clear()`, `to_vec() -> Vec<T>`, `clone()`.
 
 ### `std::env`
 

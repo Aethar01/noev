@@ -376,6 +376,8 @@ pub struct Types {
     pub from_trait: Option<u32>,
     /// Prelude function traits `[FnOnce, FnMut, Fn]`, indexed by [`FnKind`] as `usize`.
     pub fn_traits: [Option<u32>; 3],
+    /// `std::iter::Iterator`, by its position in the checker's table of traits.
+    pub iter_trait: Option<u32>,
 }
 
 macro_rules! basic {
@@ -403,6 +405,7 @@ macro_rules! basic {
                     ops: [None; OPS.len()],
                     from_trait: None,
                     fn_traits: [None; 3],
+                    iter_trait: None,
                 }
             }
         }

@@ -433,6 +433,177 @@ pub trait Fn<Args> {
 }
 ";
 
+/// The standard library's `std::iter` module (`spec/std.md` §6): the `Iterator` trait.
+const STD_ITER: &str = "
+pub trait Iterator {
+    type Item
+    fn next(mut self) -> Option<Self::Item>
+}
+";
+
+/// The standard library's `std::collections` module (`spec/std.md` §6): affine `Map<K, V>`
+/// and `Set<T>` backed by `Vec`.
+const STD_COLLECTIONS: &str = "
+use std::cmp::Eq
+
+pub struct Map<K: Copy + Eq, V: Copy> {
+    keys: Vec<K>,
+    vals: Vec<V>,
+
+    pub fn new() -> Map<K, V> {
+        Map {
+            keys: Vec::<K>::new(),
+            vals: Vec::<V>::new(),
+        }
+    }
+
+    pub fn len(ref self) -> Int {
+        self.keys.len()
+    }
+
+    pub fn is_empty(ref self) -> Bool {
+        self.keys.is_empty()
+    }
+
+    pub fn contains_key(ref self, key: K) -> Bool {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn get(ref self, key: K) -> Option<V> {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                return Some(self.vals[i])
+            }
+        }
+        None
+    }
+
+    pub fn insert(mut self, key: K, value: V) -> Option<V> {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                let prev = self.vals[i]
+                self.vals[i] = value
+                return Some(prev)
+            }
+        }
+        self.keys.push(key)
+        self.vals.push(value)
+        None
+    }
+
+    pub fn remove(mut self, key: K) -> Option<V> {
+        let n = self.keys.len()
+        for i in 0..n {
+            if self.keys[i] == key {
+                let prev = self.vals[i]
+                let last = n - 1
+                if i < last {
+                    self.keys[i] = self.keys[last]
+                    self.vals[i] = self.vals[last]
+                }
+                let _ = self.keys.pop()
+                let _ = self.vals.pop()
+                return Some(prev)
+            }
+        }
+        None
+    }
+
+    pub fn clear(mut self) {
+        self.keys.clear()
+        self.vals.clear()
+    }
+
+    pub fn keys(ref self) -> Vec<K> {
+        self.keys.clone()
+    }
+
+    pub fn values(ref self) -> Vec<V> {
+        self.vals.clone()
+    }
+
+    pub fn clone(ref self) -> Map<K, V> {
+        Map {
+            keys: self.keys.clone(),
+            vals: self.vals.clone(),
+        }
+    }
+}
+
+pub struct Set<T: Copy + Eq> {
+    items: Vec<T>,
+
+    pub fn new() -> Set<T> {
+        Set {
+            items: Vec::<T>::new(),
+        }
+    }
+
+    pub fn len(ref self) -> Int {
+        self.items.len()
+    }
+
+    pub fn is_empty(ref self) -> Bool {
+        self.items.is_empty()
+    }
+
+    pub fn contains(ref self, value: T) -> Bool {
+        let n = self.items.len()
+        for i in 0..n {
+            if self.items[i] == value {
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn insert(mut self, value: T) -> Bool {
+        if self.contains(value) {
+            return false
+        }
+        self.items.push(value)
+        true
+    }
+
+    pub fn remove(mut self, value: T) -> Bool {
+        let n = self.items.len()
+        for i in 0..n {
+            if self.items[i] == value {
+                let last = n - 1
+                if i < last {
+                    self.items[i] = self.items[last]
+                }
+                let _ = self.items.pop()
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn clear(mut self) {
+        self.items.clear()
+    }
+
+    pub fn to_vec(ref self) -> Vec<T> {
+        self.items.clone()
+    }
+
+    pub fn clone(ref self) -> Set<T> {
+        Set {
+            items: self.items.clone(),
+        }
+    }
+}
+";
+
 /// The standard library's `std::convert` module (`spec/types.md` §4, §6), parsed when a
 /// program names `convert` or `From`: lossless conversions via `From<T>`.
 const STD_CONVERT: &str = "
@@ -660,8 +831,10 @@ impl Ast {
         let generic = self.all_fns().iter().any(|f| !f.generics.is_empty());
         let measure = named("Measure") || (generic && named("measure"));
         let ops = named("ops");
-        let cmp = named("cmp");
+        let collections = named("collections") || named("Map") || named("Set");
+        let cmp = named("cmp") || collections;
         let convert = named("convert") || named("From");
+        let iter_mod = named("iter") || named("Iterator");
         let fn_traits = named("Fn")
             || named("FnMut")
             || named("FnOnce")
@@ -670,7 +843,9 @@ impl Ast {
                 .iter()
                 .any(|e| matches!(e.kind, ExprKind::Closure { .. }));
         let backend = named("backend");
-        if self.std.is_none() && (named("std") || measure || convert || fn_traits) {
+        if self.std.is_none()
+            && (named("std") || measure || convert || fn_traits || iter_mod || collections)
+        {
             let std = self.add_package("std");
             let root = self.package(std).root;
             for name in STD_MODULES {
@@ -687,6 +862,14 @@ impl Ast {
             if convert {
                 let module = self.add_module(root, "convert");
                 self.std_module(module, STD_CONVERT);
+            }
+            if iter_mod {
+                let module = self.add_module(root, "iter");
+                self.std_module(module, STD_ITER);
+            }
+            if collections {
+                let module = self.add_module(root, "collections");
+                self.std_module(module, STD_COLLECTIONS);
             }
             if backend {
                 let module = self.add_module(root, "backend");
@@ -1062,6 +1245,15 @@ pub enum ExprKind {
         end: ExprId,
         /// `true` for `..=`, `false` for `..`.
         inclusive: bool,
+        /// The body.
+        body: BlockId,
+    },
+    /// `for var in iter { … }`: iteration over an array, `Vec`, or `std::iter::Iterator`.
+    ForEach {
+        /// The loop variable.
+        var: Symbol,
+        /// The iterable expression.
+        iter: ExprId,
         /// The body.
         body: BlockId,
     },

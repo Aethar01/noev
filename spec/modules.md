@@ -165,6 +165,8 @@ The other standard-library items live in modules of their own:
 | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`, `Neg`, `BitNot`, and the `…Assign` traits | `std::ops` |
 | `Eq`, `Ord`           | `std::cmp`          |
 | `From`                | `std::convert`      |
+| `Iterator`            | `std::iter`         |
+| `Map`, `Set`          | `std::collections`  |
 
 A name used without its import is an error whose diagnostic suggests the `use` line.
 Naming the prelude directly as `std::prelude` and paths rooted at `core` are reserved.
