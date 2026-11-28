@@ -50,16 +50,41 @@ impl Checker<'_> {
         }
     }
 
+    /// Expands any leading `PatKind::Or` patterns in `rows` into separate rows.
+    fn expand_or(&self, rows: &[Row]) -> Vec<Row> {
+        let mut out = Vec::with_capacity(rows.len());
+        let mut work: Vec<Row> = rows.to_vec();
+        // Preserve order while expanding nested or-patterns.
+        let mut idx = 0;
+        while idx < work.len() {
+            let row = work[idx].clone();
+            idx += 1;
+            if let Some(Some(pat)) = row.first().copied()
+                && let PatKind::Or(alts) = self.ast.pat(pat).kind
+            {
+                for &alt in self.ast.list(alts) {
+                    let mut next = row.clone();
+                    next[0] = Some(alt);
+                    work.push(next);
+                }
+            } else {
+                out.push(row);
+            }
+        }
+        out
+    }
+
     /// Values of `tys`, one each, that no row matches, if there are any.
     fn witness(&self, rows: &[Row], tys: &[Ty]) -> Option<Vec<Witness>> {
         let Some((&ty, rest)) = tys.split_first() else {
             return rows.is_empty().then(Vec::new);
         };
+        let rows = self.expand_or(rows);
         let heads: Vec<Head> = rows.iter().map(|r| self.head(r[0], ty)).collect();
         let named = heads.iter().any(|h| matches!(h, Head::Ctor(..)));
         if let Some(ctors) = self.ctors(ty).filter(|_| named) {
             for (ctor, parts) in ctors {
-                let specialized = self.specialize(rows, ctor, parts.len(), ty);
+                let specialized = self.specialize(&rows, ctor, parts.len(), ty);
                 let arity = parts.len();
                 if let Some(mut found) =
                     self.witness(&specialized, &[parts, rest.to_vec()].concat())
@@ -87,6 +112,7 @@ impl Checker<'_> {
     /// The rows that can match a value of shape `ctor`, with the first pattern replaced by
     /// patterns for its `arity` parts.
     fn specialize(&self, rows: &[Row], ctor: Ctor, arity: usize, ty: Ty) -> Vec<Row> {
+        let rows = self.expand_or(rows);
         rows.iter()
             .filter_map(|row| {
                 let mut parts = match self.head(row[0], ty) {
@@ -137,7 +163,7 @@ impl Checker<'_> {
                 .map_or(0, |(_, parts)| parts.len())
         };
         match ast.pat(pat).kind {
-            PatKind::Name(_) | PatKind::Wildcard => Head::Any,
+            PatKind::Name(_) | PatKind::Wildcard | PatKind::Or(_) => Head::Any,
             PatKind::Literal(PatLiteral::Bool(b)) => Head::Ctor(Ctor::Bool(b), Vec::new()),
             PatKind::Literal(PatLiteral::Int(v)) if self.t.types.deref(ty) == Ty::BIT => {
                 Head::Ctor(Ctor::Bool(v == 1), Vec::new())

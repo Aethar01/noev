@@ -1517,6 +1517,27 @@ impl Parser<'_> {
     }
 
     fn pat(&mut self) -> PatId {
+        let start = self.span();
+        // Allow an optional leading `|` (e.g. `| A | B => …`).
+        self.eat(TokenKind::Pipe);
+        let first = self.single_pat();
+        if !self.at(TokenKind::Pipe) {
+            return first;
+        }
+        let mark = self.ast.mark::<PatId>();
+        self.ast.push_to(first);
+        while self.eat(TokenKind::Pipe) {
+            let alt = self.single_pat();
+            self.ast.push_to(alt);
+        }
+        let alts = self.ast.finish(mark);
+        self.ast.push_pat(Pat {
+            kind: PatKind::Or(alts),
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    fn single_pat(&mut self) -> PatId {
         use TokenKind::*;
         let start = self.span();
         let kind = match self.kind() {
@@ -2350,11 +2371,17 @@ impl Parser<'_> {
                 }
                 let arm_start = self.span();
                 let pat = self.pat();
+                let guard = self.eat(TokenKind::If).then(|| self.expr());
                 self.expect(TokenKind::FatArrow, "`=>` and the arm's value");
                 self.skip_newlines();
                 let body = self.expr();
                 let span = arm_start.to(self.prev_span());
-                self.ast.push_to(Arm { pat, body, span });
+                self.ast.push_to(Arm {
+                    pat,
+                    guard,
+                    body,
+                    span,
+                });
                 if !matches!(
                     self.kind(),
                     TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace

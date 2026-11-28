@@ -532,6 +532,9 @@ impl<'a> Builder<'a> {
     }
 
     fn declare(&mut self, local: LocalId) -> Local {
+        if let Some(ir) = self.locals[local.index()] {
+            return ir;
+        }
         let ty = self.local_ty(local);
         let source = self.typed.local(local);
         self.function.locals.push(LocalDecl {
@@ -1245,8 +1248,20 @@ impl Builder<'_> {
             self.diverged = false;
             let scope_mark = self.linear_scope.len();
             let next = self.new_block();
-            self.test_or_jump(arm.pat, &value, next, &control);
-            self.bind(arm.pat, value.clone(), lent);
+            self.test_and_bind(arm.pat, &value, lent, next, &control);
+            if let Some(guard) = arm.guard {
+                let cond = self.operand(guard);
+                let body_block = self.new_block();
+                self.terminate_into(
+                    Terminator::Branch {
+                        cond,
+                        then: body_block,
+                        otherwise: next,
+                        control: control.clone(),
+                    },
+                    body_block,
+                );
+            }
             self.expr_into_or_release(arm.body, dest.clone());
             if !self.diverged {
                 self.release_scope(scope_mark);
@@ -1263,12 +1278,13 @@ impl Builder<'_> {
         self.terminate_into(Terminator::Unreachable, join);
     }
 
-    /// Continues in a fresh block if the value at `place` fits `pat`, and goes to `fail` if it
-    /// does not. Each test's branch is `control`.
-    fn test_or_jump(
+    /// Tests `pat` against `place` and binds its variables in one pass, jumping to `fail` if
+    /// it does not match. Supports nested `PatKind::Or` alternatives with shared bindings.
+    fn test_and_bind(
         &mut self,
         pat: ast::PatId,
         place: &Place,
+        lent: bool,
         fail: Block,
         control: &Option<Box<Control>>,
     ) {
@@ -1287,7 +1303,23 @@ impl Builder<'_> {
             );
         };
         match ast.pat(pat).kind {
-            ast::PatKind::Name(_) | ast::PatKind::Wildcard => {}
+            ast::PatKind::Name(_) | ast::PatKind::Wildcard => {
+                self.bind(pat, place.clone(), lent);
+            }
+            ast::PatKind::Or(alts) => {
+                let alts = ast.list(alts).to_vec();
+                let matched = self.new_block();
+                let last = alts.len().saturating_sub(1);
+                for (i, alt) in alts.into_iter().enumerate() {
+                    let alt_fail = if i == last { fail } else { self.new_block() };
+                    self.test_and_bind(alt, place, lent, alt_fail, control);
+                    if i == last {
+                        self.terminate_into(Terminator::Goto(matched), matched);
+                    } else {
+                        self.terminate_into(Terminator::Goto(matched), alt_fail);
+                    }
+                }
+            }
             ast::PatKind::Literal(literal) => {
                 let constant = match literal {
                     ast::PatLiteral::Int(v) if self.types.deref(ty) == Ty::BIT => {
@@ -1318,7 +1350,7 @@ impl Builder<'_> {
                     self.compare(Operand::Copy(tag), Operand::Const(Const::Int(index as i64)));
                 check(self, cond);
                 for (i, p) in self.variant_parts(pat, data) {
-                    self.test_or_jump(p, &place.with(Proj::Field(i)), fail, control);
+                    self.test_and_bind(p, &place.with(Proj::Field(i)), lent, fail, control);
                 }
             }
             ast::PatKind::Tuple(pats) | ast::PatKind::Array(pats) => {
@@ -1329,7 +1361,7 @@ impl Builder<'_> {
                     } else {
                         place.with(Proj::Index(Operand::Const(Const::Int(i as i64))))
                     };
-                    self.test_or_jump(p, &part, fail, control);
+                    self.test_and_bind(p, &part, lent, fail, control);
                 }
             }
         }
@@ -1427,7 +1459,7 @@ impl Builder<'_> {
                     self.bind(p, value.with(Proj::Index(index)), lent);
                 }
             }
-            ast::PatKind::Literal(_) => {}
+            ast::PatKind::Literal(_) | ast::PatKind::Or(_) => {}
             ast::PatKind::Variant { data, .. } => {
                 for (i, p) in self.variant_parts(pat, data) {
                     self.bind(p, value.with(Proj::Field(i)), lent);

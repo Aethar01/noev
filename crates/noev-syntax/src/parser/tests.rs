@@ -15,6 +15,7 @@ fn pat(ast: &Ast, id: PatId) -> String {
         PatKind::Wildcard => "_".into(),
         PatKind::Tuple(l) => format!("(tuple {})", list(l)),
         PatKind::Array(l) => format!("(array {})", list(l)),
+        PatKind::Or(l) => format!("(or {})", list(l)),
         PatKind::Literal(PatLiteral::Int(v)) => v.to_string(),
         PatKind::Literal(PatLiteral::Bool(v)) => v.to_string(),
         PatKind::Literal(PatLiteral::Str(v)) => format!("{:?}", ast.name(v)),
@@ -907,4 +908,12 @@ fn const_item() {
 fn try_operator() {
     assert_eq!(expr("a.parse_int()?"), "(? (method a parse_int ))");
     assert_eq!(expr("mv opt?"), "(? (mv opt))");
+}
+
+#[test]
+fn match_guards_and_or_patterns() {
+    assert_eq!(
+        expr("match x { 0 | 1 => 1, n if n > 2 => n, _ => 0 }"),
+        "(match x ((or 0 1) 1) (n n) (_ 0))"
+    );
 }

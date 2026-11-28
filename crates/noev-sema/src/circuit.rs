@@ -716,7 +716,12 @@ fn children(ast: &Ast, node: Node, out: &mut Vec<Node>) {
                 }
                 ExprKind::Match { scrutinee, arms } => {
                     out.push(Node::Expr(scrutinee));
-                    out.extend(ast.list(arms).iter().map(|a| Node::Expr(a.body)));
+                    for a in ast.list(arms) {
+                        if let Some(g) = a.guard {
+                            out.push(Node::Expr(g));
+                        }
+                        out.push(Node::Expr(a.body));
+                    }
                 }
                 ExprKind::For {
                     start, end, body, ..
@@ -1109,7 +1114,7 @@ impl<'a> Walker<'a> {
                 }
             }
             PatKind::Wildcard => {}
-            PatKind::Tuple(pats) | PatKind::Array(pats) => {
+            PatKind::Tuple(pats) | PatKind::Array(pats) | PatKind::Or(pats) => {
                 for &p in self.cx.ast.list(pats) {
                     self.taint_pattern(p, tainted);
                 }
@@ -1360,7 +1365,13 @@ impl<'a> Walker<'a> {
                 let mut tainted = condition;
                 for arm in ast.list(arms) {
                     self.taint_pattern(arm.pat, condition);
+                    let mut guard_tainted = false;
+                    if let Some(g) = arm.guard {
+                        guard_tainted = self.expr(g, before);
+                    }
+                    self.control += u32::from(guard_tainted);
                     tainted |= self.expr(arm.body, before);
+                    self.control -= u32::from(guard_tainted);
                 }
                 self.control -= u32::from(condition);
                 tainted

@@ -9,6 +9,7 @@ before 1.0.
 
 ### Language
 
+- Added match guards (`pat if cond => body`) and or-patterns (`A | B`, including nested or-patterns with bindings and full exhaustiveness checking), across the spec, compiler, native codegen, and Tree-sitter.
 - Added the `?` error propagation operator on `Option<T>` and `Result<T, E>` (with full N003 linear consumption checks on early return, `mv opt?` support, native codegen, and Tree-sitter grammar support).
 - Added module-level `const` items (`const NAME: Type = expr`), supporting `pub` visibility, cross-module imports, compile-time integer evaluation for array lengths (`[Qubit; N]`) and index-bounds proving, LSP hover/go-to-definition/symbols, and Tree-sitter grammar support.
 - Added `loop { … }` expressions and `break expr` value returns (supporting both classical and linear values, with N003 consumption checks on early exit), across the spec, compiler, native codegen, and Tree-sitter.

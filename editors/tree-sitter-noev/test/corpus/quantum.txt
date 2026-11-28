@@ -426,3 +426,47 @@ fn f(s: String) -> Result<Int, String> {
         (identifier)
         (arguments
           (identifier))))))
+
+================================================================================
+Match guards and or-patterns
+================================================================================
+
+fn f(x: Int) -> Int {
+    match x {
+        0 | 1 => 1,
+        n if n > 2 => n,
+        _ => 0,
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (type_path
+      (type_identifier))
+    (block
+      (match_expression
+        (identifier)
+        (match_arm
+          (or_pattern
+            (literal_pattern
+              (integer))
+            (literal_pattern
+              (integer)))
+          (integer))
+        (match_arm
+          (identifier)
+          (binary_expression
+            (identifier)
+            (integer))
+          (identifier))
+        (match_arm
+          (wildcard)
+          (integer))))))

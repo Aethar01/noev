@@ -1,0 +1,8 @@
+// Match guards cannot move a linear value (if the guard fails, later arms still need it).
+fn bad_guard(opt: Option<Qubit>) -> Bit {
+    match mv opt {
+        Some(q) if mv q.measure() == 1 => 1, //~ N009
+        Some(q) => mv q.measure(),
+        None => 0,
+    }
+}

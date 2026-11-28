@@ -783,6 +783,9 @@ impl TargetWalker<'_> {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in self.ast.list(arms) {
+                    if let Some(g) = arm.guard {
+                        self.expr(g);
+                    }
                     self.expr(arm.body);
                 }
             }
@@ -1078,6 +1081,9 @@ fn find_quantum_in_backend(ast: &Ast, typed: &Typed, block: BlockId, diags: &mut
                 ExprKind::Match { scrutinee, arms } => {
                     stack_exprs.push(scrutinee);
                     for arm in ast.list(arms) {
+                        if let Some(g) = arm.guard {
+                            stack_exprs.push(g);
+                        }
                         stack_exprs.push(arm.body);
                     }
                 }

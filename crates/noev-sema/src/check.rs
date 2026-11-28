@@ -3211,6 +3211,104 @@ impl<'a> Checker<'a> {
                     self.bind(pat, elem, mutable);
                 }
             }
+            PatKind::Or(alts) => {
+                let alts = ast.list(alts);
+                let Some((&first, rest)) = alts.split_first() else {
+                    return;
+                };
+                let mark = self.scope.len();
+                self.bind(first, ty, mutable);
+                let expected: Vec<(Symbol, LocalId, Ty)> = self.scope[mark..]
+                    .iter()
+                    .map(|&(name, local)| (name, local, self.t.local(local).ty))
+                    .collect();
+                for &alt in rest {
+                    let alt_mark = self.scope.len();
+                    self.bind(alt, ty, mutable);
+                    let got: Vec<(Symbol, LocalId, Ty)> = self.scope[alt_mark..]
+                        .iter()
+                        .map(|&(name, local)| (name, local, self.t.local(local).ty))
+                        .collect();
+                    self.scope.truncate(alt_mark);
+                    // Verify identical binding set and types, and remap `pat_locals` in `alt`
+                    // onto the first alternative's `LocalId`s.
+                    let mut remap: FxHashMap<LocalId, LocalId> = FxHashMap::default();
+                    for &(name, first_local, first_ty) in &expected {
+                        match got.iter().find(|&&(n, _, _)| n == name) {
+                            Some(&(_, alt_local, alt_ty)) => {
+                                if first_ty != alt_ty
+                                    && !self.t.types.is_wildcard(first_ty)
+                                    && !self.t.types.is_wildcard(alt_ty)
+                                {
+                                    let n = self.name(name).to_string();
+                                    let message = format!(
+                                        "variable `{n}` is bound with different types across `|` alternatives: {} vs {}",
+                                        self.show(first_ty),
+                                        self.show(alt_ty)
+                                    );
+                                    self.error(ast.pat(alt).span, message);
+                                }
+                                remap.insert(alt_local, first_local);
+                            }
+                            None => {
+                                let n = self.name(name).to_string();
+                                self.error(
+                                    ast.pat(alt).span,
+                                    format!("variable `{n}` is not bound in all `|` alternatives"),
+                                );
+                            }
+                        }
+                    }
+                    for &(name, _, _) in &got {
+                        if !expected.iter().any(|&(n, _, _)| n == name) {
+                            let n = self.name(name).to_string();
+                            self.error(
+                                ast.pat(alt).span,
+                                format!("variable `{n}` is not bound in all `|` alternatives"),
+                            );
+                        }
+                    }
+                    if !remap.is_empty() {
+                        self.remap_pat_locals(alt, &remap);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rewrites `pat_locals` inside `pat` using `remap` so every `|` alternative binds to the
+    /// same `LocalId`s as the first alternative.
+    fn remap_pat_locals(&mut self, pat: PatId, remap: &FxHashMap<LocalId, LocalId>) {
+        let ast = self.ast;
+        match ast.pat(pat).kind {
+            PatKind::Name(_) => {
+                if let Some(local) = self.t.pat_locals[pat.index()]
+                    && let Some(&target) = remap.get(&local)
+                {
+                    self.t.pat_locals[pat.index()] = Some(target);
+                }
+            }
+            PatKind::Tuple(ps) | PatKind::Array(ps) | PatKind::Or(ps) => {
+                for &p in ast.list(ps) {
+                    self.remap_pat_locals(p, remap);
+                }
+            }
+            PatKind::Variant { data, .. } => match data {
+                PatData::None => {}
+                PatData::Tuple(ps) => {
+                    for &p in ast.list(ps) {
+                        self.remap_pat_locals(p, remap);
+                    }
+                }
+                PatData::Fields { fields, .. } => {
+                    for f in ast.list(fields) {
+                        if let Some(p) = f.pat {
+                            self.remap_pat_locals(p, remap);
+                        }
+                    }
+                }
+            },
+            PatKind::Wildcard | PatKind::Literal(_) => {}
         }
     }
 
@@ -3394,7 +3492,7 @@ impl<'a> Checker<'a> {
             PatKind::Tuple(pats) | PatKind::Array(pats) => {
                 ast.list(pats).iter().any(|&p| self.refutable(p))
             }
-            PatKind::Literal(_) => true,
+            PatKind::Literal(_) | PatKind::Or(_) => true,
             PatKind::Variant { .. } => {
                 let ty = self.t.pat_types[pat.index()];
                 self.t.types.variants(ty).is_none_or(|v| v.len() > 1) || self.data_refutable(pat)
@@ -5099,6 +5197,9 @@ impl<'a> Checker<'a> {
             self.lent_bindings = lent;
             self.bind(arm.pat, ty, false);
             self.lent_bindings = None;
+            if let Some(guard) = arm.guard {
+                self.condition(guard);
+            }
             let arm_expect = match expect {
                 Expect::Discard | Expect::Ty(_) => expect,
                 Expect::None | Expect::Hint(_) => match result {
@@ -5241,11 +5342,15 @@ impl<'a> Checker<'a> {
 
     /// Reports the values of `ty` no arm covers.
     fn check_exhaustive(&mut self, ty: Ty, arms: &[Arm], span: Span) {
-        if self.t.types.is_wildcard(ty) || arms.iter().any(|a| !self.refutable(a.pat)) {
+        let unguarded: Vec<PatId> = arms
+            .iter()
+            .filter(|a| a.guard.is_none())
+            .map(|a| a.pat)
+            .collect();
+        if self.t.types.is_wildcard(ty) || unguarded.iter().any(|&p| !self.refutable(p)) {
             return;
         }
-        let pats: Vec<PatId> = arms.iter().map(|a| a.pat).collect();
-        let missing = self.uncovered(ty, &pats);
+        let missing = self.uncovered(ty, &unguarded);
         if let [coverage::Witness::Any] = missing.as_slice() {
             let message = format!("this `match` does not cover every {}", self.show(ty));
             self.error(span, message).help = Some("end it with a catch-all arm: `_ => …`".into());

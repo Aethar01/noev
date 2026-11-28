@@ -705,10 +705,12 @@ fn spare_is_set(spare: ref Option<Qubit>) -> Bool {
 A `match` is not allowed to leave any variant out ([grammar.md](grammar.md) §2), so a
 linear value's every case is handled, and its qubits consumed, on every path.
 
-## 14. Open questions
-
-- **Guards** (`Some(q) if …`) and **or-patterns** (`A | B`): later. `|` in patterns needs care
-  next to ket literals.
+- **Or-patterns (`A | B`)** match if any alternative fits; every alternative must bind the
+  same names with the same types.
+- **Match guards (`pat if cond => body`)** run `cond` (a `Bool` or `Bit`) when `pat` matches;
+  if `cond` is false, matching continues with the next arm. Guards may not move linear values
+  (since a failing guard leaves the scrutinee for later arms), and guarded arms do not count
+  toward exhaustiveness.
 
 ## 15. Error code index
 

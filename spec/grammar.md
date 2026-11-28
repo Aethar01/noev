@@ -269,7 +269,8 @@ stmt        = "let" [ "mut" ] pattern [ ":" type ] "=" expr
             | "assert" expr [ "," expr ]
             | expr ;
 
-pattern     = IDENT | "_"
+pattern     = single_pat { "|" single_pat } ;
+single_pat  = IDENT | "_"
             | "(" pattern { "," pattern } [ "," ] ")"      (* a tuple *)
             | "[" pattern { "," pattern } [ "," ] "]"      (* an array, one pattern per element *)
             | path [ "(" pattern { "," pattern } [ "," ] ")"                 (* a variant *)
@@ -299,7 +300,7 @@ while_expr  = "while" expr_no_struct block ;
 loop_expr   = "loop" block ;
 sample_expr = "sample" expr_no_struct block ;
 match_expr  = "match" expr_no_struct "{" { arm ( "," | sep ) } "}" ;
-arm         = pattern "=>" expr ;
+arm         = pattern [ "if" expr ] "=>" expr ;
 
 ctrl_stmt   = "ctrl" ctrl_item { "," ctrl_item } block ;
 ctrl_item   = [ "!" ] place ;

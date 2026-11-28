@@ -370,7 +370,11 @@ module.exports = grammar({
 
     assert_statement: ($) => seq('assert', $._expression, optional(seq(',', $._expression))),
 
-    _pattern: ($) =>
+    _pattern: ($) => choice($.or_pattern, $._single_pattern),
+
+    or_pattern: ($) => prec.left(seq($._pattern, '|', $._single_pattern)),
+
+    _single_pattern: ($) =>
       choice(
         $.identifier,
         $._contextual_name,
@@ -720,7 +724,14 @@ module.exports = grammar({
       ),
 
     match_arm: ($) =>
-      prec.right(seq(field('pattern', $._pattern), '=>', field('value', $._expression))),
+      prec.right(
+        seq(
+          field('pattern', $._pattern),
+          optional(seq('if', field('guard', $._expression))),
+          '=>',
+          field('value', $._expression),
+        ),
+      ),
 
     // Contextual keywords are preferred to the same word as a name when both parse.
     ctrl_expression: ($) =>

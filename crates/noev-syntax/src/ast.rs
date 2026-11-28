@@ -1314,6 +1314,8 @@ pub enum PatKind {
         /// The variant's data, if the pattern takes it apart.
         data: PatData,
     },
+    /// `A | B`: matches if any alternative fits.
+    Or(List<PatId>),
     /// A literal the value must equal: `0`, `-1`, `true`, `"yes"`.
     Literal(PatLiteral),
 }
@@ -1362,6 +1364,8 @@ pub enum PatLiteral {
 pub struct Arm {
     /// What the value must fit.
     pub pat: PatId,
+    /// Optional `if cond` guard checked after `pat` matches.
+    pub guard: Option<ExprId>,
     /// The arm's value.
     pub body: ExprId,
     /// The whole arm.

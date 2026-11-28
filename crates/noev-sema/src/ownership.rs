@@ -494,7 +494,7 @@ fn bound_in(ast: &Ast, typed: &Typed, pats: &[PatId], local: LocalId) -> bool {
 fn pat_binds(ast: &Ast, typed: &Typed, pat: PatId, local: LocalId) -> bool {
     match ast.pat(pat).kind {
         PatKind::Name(_) => typed.pat_locals[pat.index()] == Some(local),
-        PatKind::Tuple(l) | PatKind::Array(l) => {
+        PatKind::Tuple(l) | PatKind::Array(l) | PatKind::Or(l) => {
             ast.list(l).iter().any(|&p| pat_binds(ast, typed, p, local))
         }
         PatKind::Variant { data, .. } => match data {
@@ -731,7 +731,12 @@ fn walk_expr(
         }
         ExprKind::Match { scrutinee, arms } => {
             children.push(scrutinee);
-            children.extend(ast.list(arms).iter().map(|a| a.body));
+            for a in ast.list(arms) {
+                if let Some(g) = a.guard {
+                    children.push(g);
+                }
+                children.push(a.body);
+            }
         }
         ExprKind::While { cond, body } => {
             children.push(cond);
@@ -1070,6 +1075,9 @@ impl SelfFieldCollector<'_> {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee, false);
                 for arm in ast.list(arms) {
+                    if let Some(g) = arm.guard {
+                        self.expr(g, false);
+                    }
                     self.expr(arm.body, false);
                 }
             }
@@ -1273,7 +1281,7 @@ impl BorrowInfer<'_> {
                     merge_sources(self.env.entry(local).or_default(), sources);
                 }
             }
-            PatKind::Tuple(pats) | PatKind::Array(pats) => {
+            PatKind::Tuple(pats) | PatKind::Array(pats) | PatKind::Or(pats) => {
                 for &p in self.ast.list(pats) {
                     self.bind_pat(p, sources);
                 }
@@ -1424,6 +1432,9 @@ impl BorrowInfer<'_> {
                 let mut out = Vec::new();
                 for arm in ast.list(arms) {
                     self.bind_pat(arm.pat, &scr);
+                    if let Some(g) = arm.guard {
+                        self.expr(g);
+                    }
                     let s = self.expr(arm.body);
                     if self.typed.types.has_ref(ty) {
                         merge_sources(&mut out, &s);
@@ -1636,7 +1647,9 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                         }
                     }
                 }
-                PatKind::Tuple(ps) | PatKind::Array(ps) => stack.extend(ast.list(ps)),
+                PatKind::Tuple(ps) | PatKind::Array(ps) | PatKind::Or(ps) => {
+                    stack.extend(ast.list(ps))
+                }
                 PatKind::Variant { data, .. } => match data {
                     PatData::None => {}
                     PatData::Tuple(ps) => stack.extend(ast.list(ps)),
@@ -1683,6 +1696,9 @@ fn compute_liveness(ast: &Ast, typed: &Typed, f: FnId, body: BlockId) -> Option<
                     exprs.push(scrutinee);
                     for arm in ast.list(arms) {
                         collect_pat(arm.pat, &mut bits, &mut by_name);
+                        if let Some(g) = arm.guard {
+                            exprs.push(g);
+                        }
                         exprs.push(arm.body);
                     }
                 }
@@ -1815,7 +1831,7 @@ impl LivenessPass<'_> {
                     live.remove(bit);
                 }
             }
-            PatKind::Tuple(ps) | PatKind::Array(ps) => {
+            PatKind::Tuple(ps) | PatKind::Array(ps) | PatKind::Or(ps) => {
                 for &p in self.ast.list(ps) {
                     self.kill_pat(p, live);
                 }
@@ -2056,6 +2072,9 @@ impl LivenessPass<'_> {
                 for arm in ast.list(arms) {
                     let mut arm_live = after.clone();
                     self.expr(arm.body, &mut arm_live);
+                    if let Some(g) = arm.guard {
+                        self.expr(g, &mut arm_live);
+                    }
                     self.kill_pat(arm.pat, &mut arm_live);
                     joined.union_with(&arm_live);
                 }
@@ -2640,6 +2659,21 @@ impl Owner<'_> {
                     path.push(Proj::Index(Some(facts_constant(i as i64))));
                     self.bind(p, elem, poisoned, zero, path, bound);
                     path.pop();
+                }
+            }
+            PatKind::Or(alts) => {
+                let alts = self.ast.list(alts);
+                if let Some((&first, rest)) = alts.split_first() {
+                    self.bind(first, ty, poisoned, zero, path, bound);
+                    // Also check remaining alternatives for discarded qubits (`_`) without
+                    // duplicating the shared `LocalId`s in `scope`/`bound`.
+                    for &alt in rest {
+                        let scope_mark = self.scope.len();
+                        let bound_mark = bound.len();
+                        self.bind(alt, ty, poisoned, zero, path, bound);
+                        self.scope.truncate(scope_mark);
+                        bound.truncate(bound_mark);
+                    }
                 }
             }
             PatKind::Literal(_) => {}
@@ -3486,6 +3520,19 @@ impl Owner<'_> {
                         cloned.push(self.lends.len() - 1);
                     }
                     self.attach_carried(&holders, &cloned);
+                }
+            }
+            if let Some(guard) = arm.guard {
+                let moved_before_guard = self.moved.len();
+                let guard_carried = self.expr(guard, Use::Read);
+                self.release(&guard_carried);
+                if self.moved.len() > moved_before_guard {
+                    let gspan = self.ast.expr(guard).span;
+                    self.error(
+                        "N009",
+                        gspan,
+                        "a `match` guard cannot move a linear value: if the guard is false, the value is still needed by later arms",
+                    );
                 }
             }
             let carried = self.expr(arm.body, use_);
