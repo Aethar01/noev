@@ -11,7 +11,7 @@ const specMeta = {
   'README.md': {
     out: 'index.md',
     title: 'Specification Overview',
-    description: 'Overview and design principles of the Noev 0.5 language specification.',
+    description: 'Overview and design principles of the Noev 0.6 language specification.',
   },
   'grammar.md': {
     out: 'grammar.md',
