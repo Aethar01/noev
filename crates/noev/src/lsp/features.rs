@@ -135,6 +135,36 @@ impl Document {
                 }
                 return items;
             }
+            if path_head.ends_with("std::testing") {
+                for (name, sig) in [
+                    ("assert_approx", "fn(Float, Float, Float)"),
+                    ("assert_complex_approx", "fn(Complex, Complex, Float)"),
+                    ("assert_state_close", "fn<const N: Int>([Complex; N], [Complex; N], Float)"),
+                    ("assert_unitary_close", "fn<const N: Int>([[Complex; N]; N], [[Complex; N]; N], Float)"),
+                ] {
+                    push(name, CompletionItemKind::FUNCTION, Some(sig.into()));
+                }
+                return items;
+            }
+            if path_head.ends_with("std::quantum") {
+                for (name, kind) in [
+                    ("Oracle", CompletionItemKind::INTERFACE),
+                    ("Ansatz", CompletionItemKind::INTERFACE),
+                    ("Hamiltonian", CompletionItemKind::INTERFACE),
+                    ("QInt", CompletionItemKind::STRUCT),
+                    ("prepare_ansatz", CompletionItemKind::FUNCTION),
+                    ("vqe_energy", CompletionItemKind::FUNCTION),
+                    ("uniform", CompletionItemKind::FUNCTION),
+                    ("qft", CompletionItemKind::FUNCTION),
+                    ("iqft", CompletionItemKind::FUNCTION),
+                    ("phase_oracle", CompletionItemKind::FUNCTION),
+                    ("grover_diffuse", CompletionItemKind::FUNCTION),
+                    ("grover_search", CompletionItemKind::FUNCTION),
+                ] {
+                    push(name, kind, Some("std::quantum".into()));
+                }
+                return items;
+            }
             if path_head.ends_with("Float") {
                 for c in ["PI", "TAU", "E"] {
                     push(c, CompletionItemKind::CONSTANT, Some("Float".into()));

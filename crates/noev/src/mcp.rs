@@ -113,14 +113,15 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "noev_test",
-            "description": "Run `test fn` tests in a `.nv` file, package, or directory and return structured JSON results.",
+            "description": "Run `test fn` tests (or `///` doc-tests with `doc: true`) in a `.nv` file, package, or directory and return structured JSON results.",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
                 "properties": {
                     "path": { "type": "string", "description": "Path to a `.nv` file, package directory, or test directory" },
                     "filter": { "type": "string", "description": "Optional test name substring filter" },
-                    "seed": { "type": "integer", "description": "Deterministic PRNG seed" }
+                    "seed": { "type": "integer", "description": "Deterministic PRNG seed" },
+                    "doc": { "type": "boolean", "description": "Extract and run fenced ```noev doc-tests from /// doc comments" }
                 }
             }
         },
@@ -422,6 +423,9 @@ fn tool_test(args: &Value) -> Result<Value, String> {
         .ok_or_else(|| "missing `path`".to_string())?;
     let filter = args.get("filter").and_then(Value::as_str);
     let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(0);
+    if args.get("doc").and_then(Value::as_bool).unwrap_or(false) {
+        return crate::doctest::run_doctests_json(Path::new(path_str), filter, seed, None, 2);
+    }
     let loaded = package::load(Path::new(path_str)).map_err(|e| e.to_string())?;
     let (sources, ast, typed, circuits, diags) = analyze(loaded, None)?;
     if diags

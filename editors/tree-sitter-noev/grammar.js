@@ -140,7 +140,26 @@ module.exports = grammar({
       seq('where', $.where_predicate, repeat(seq(',', $.where_predicate)), optional(',')),
 
     where_predicate: ($) =>
-      seq(field('name', alias($.identifier, $.type_identifier)), ':', $.bounds),
+      choice(
+        seq(field('name', alias($.identifier, $.type_identifier)), ':', $.bounds),
+        seq(
+          field('name', alias($.identifier, $.type_identifier)),
+          '==',
+          field('value', choice($._type_argument, $.where_size_expression)),
+        ),
+      ),
+
+    where_size_expression: ($) =>
+      prec.left(
+        seq(
+          choice($.integer, $.identifier, $.where_size_expression),
+          choice('+', '-', '*', '/', '%', '<<', '>>'),
+          choice($.integer, $.identifier, $.where_size_expression),
+        ),
+      ),
+
+    where_block: ($) =>
+      seq($.where_clause, '{', repeat(choice($.function_item, $.where_block, ',')), '}'),
 
     _type_argument: ($) => choice($._type, $.integer, $.size_expression),
     // `Reg<{N + 1}>`: a size computed from size parameters.
@@ -174,7 +193,7 @@ module.exports = grammar({
         field('name', alias($.identifier, $.type_identifier)),
         optional(field('type_parameters', $.type_parameters)),
         '{',
-        repeat(choice($.field_declaration, $.function_item, ',')),
+        repeat(choice($.field_declaration, $.function_item, $.where_block, ',')),
         '}',
       ),
 
@@ -185,7 +204,7 @@ module.exports = grammar({
         field('name', alias($.identifier, $.type_identifier)),
         optional(field('type_parameters', $.type_parameters)),
         '{',
-        repeat(choice($.enum_variant, $.function_item, ',')),
+        repeat(choice($.enum_variant, $.function_item, $.where_block, ',')),
         '}',
       ),
 

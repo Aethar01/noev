@@ -31,7 +31,7 @@ Usable as ordinary variable names everywhere outside their grammatical position:
 | `with` / `do` | Compute, use read-only, uncompute | `with { let anc = \|0>; … } do { … }` |
 | `within` | Expectation/amplitude standard error | `<ψ\| H \|ψ> within 0.005` |
 | `const` | Top-level constant or generic size parameter | `const N: Int = 4`, `fn qft<const N: Int>(…)` |
-| `where` | Trait bound clause | `fn f<T>(x: T) where T: Copy` |
+| `where` | Bound/equality clause or struct/enum grouping block | `fn det(ref self) -> Complex where R == 2, C == 2`, `where R == C { fn trace(ref self) -> Complex { … } }` |
 | `pkg`, `super` | Module path roots | `use pkg::ansatz::layer` |
 
 ## Literals

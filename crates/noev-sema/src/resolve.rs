@@ -373,6 +373,16 @@ pub fn path_message(ast: &Ast, path: &[Symbol], error: &PathError) -> String {
     }
 }
 
+/// Optional help text for common module-path mistakes (such as Rust's `crate::`).
+pub fn path_help(ast: &Ast, path: &[Symbol], error: &PathError) -> Option<&'static str> {
+    if matches!(*error, PathError::NotFound { at: 0 })
+        && path.first().is_some_and(|&s| ast.name(s) == "crate")
+    {
+        return Some("Noev names the package root `pkg`, not `crate`: write `pkg::…`");
+    }
+    None
+}
+
 /// The words a path can start with, as symbols, if the program interned them.
 #[derive(Clone, Copy)]
 pub struct PathWords {
@@ -918,21 +928,34 @@ impl Resolver<'_> {
         } else {
             &path[..path.len() - 1]
         };
-        let message = if check.is_empty() {
-            format!("cannot find `{}` in this module", self.path_text(path))
+        let (message, help) = if check.is_empty() {
+            (
+                format!("cannot find `{}` in this module", self.path_text(path)),
+                None,
+            )
         } else {
             match self.scopes.module_path(self.words, p.module, check) {
                 Ok(_) => {
                     let (last, prefix) = path.split_last().expect("a path");
-                    format!(
-                        "cannot find `{}` in `{}`",
-                        self.ast.name(*last),
-                        self.path_text(prefix)
+                    (
+                        format!(
+                            "cannot find `{}` in `{}`",
+                            self.ast.name(*last),
+                            self.path_text(prefix)
+                        ),
+                        None,
                     )
                 }
-                Err(error) => path_message(self.ast, check, &error),
+                Err(error) => (
+                    path_message(self.ast, check, &error),
+                    path_help(self.ast, check, &error),
+                ),
             }
         };
-        self.diagnostics.push(Diagnostic::error(span, message));
+        let mut diag = Diagnostic::error(span, message);
+        if let Some(h) = help {
+            diag = diag.with_help(h);
+        }
+        self.diagnostics.push(diag);
     }
 }

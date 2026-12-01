@@ -15,12 +15,14 @@ noev check [OPTIONS] [FILE]
 
 | Option | Description |
 | --- | --- |
+| `-e, --eval <CODE>` | Check inline `.nv` source code instead of a file (pass `-` as `FILE` to read from stdin) |
+| `--fix` | Automatically apply machine-applicable fixes (`mv`, `mut`, `use` imports, Rust syntax) in place |
 | `--backend <NAME[:DEVICE]>` | Backend target (`ketrs`, `export`, a `.toml`/plug-in path, or cached `NAME[:DEVICE]`) |
-| `--message-format <human\|short\|json>` | Diagnostic output format (`human` with source excerpts, single-line `short`, or NDJSON `json`) |
+| `--message-format <human\|short\|json>` | Diagnostic output format (`human` with source excerpts, single-line `short`, or NDJSON `json` including structured `suggestions`) |
 
 ## `noev run`
 
-Execute `main` in a file or package.
+Execute `main` in a file, package, stdin (`-`), or inline snippet (`-e`).
 
 ```bash
 noev run [OPTIONS] [FILE]
@@ -28,12 +30,13 @@ noev run [OPTIONS] [FILE]
 
 | Option | Description |
 | --- | --- |
+| `-e, --eval <CODE>` | Run inline `.nv` code (statements without `fn main` are wrapped automatically; pass `-` as `FILE` for stdin) |
 | `--seed <N>` | PRNG seed for reproducible simulator runs |
 | `--backend <NAME[:DEVICE]>` | Execution backend (`ketrs`, `export`, plug-in library path, or cached target) |
 | `-O, --opt-level <0..3>` | Circuit optimization level (`0` = none, `1` = light, `2` = default, `3` = aggressive) |
 | `--circuit-opt <0..3>` | Override quantum circuit optimization level independently of `-O` |
 | `--circuits <DIR>` | Save every circuit sent to the backend as OpenQASM 3 files in `<DIR>` |
-| `--message-format <human\|short>` | Diagnostic output format |
+| `--message-format <human\|short\|json>` | Diagnostic output format |
 
 ## `noev build`
 
@@ -60,7 +63,7 @@ noev build [OPTIONS] [FILE]
 | `-l, --link <LIB>` | Extra C objects, static libraries, or library names to link |
 | `--backend <NAME[:DEVICE]>` | Target description for compile-time capability checks |
 | `-o, --output <PATH>` | Output path (defaults to file stem for binaries/objects, stdout for text formats) |
-| `--message-format <human\|short>` | Diagnostic output format |
+| `--message-format <human\|short\|json>` | Diagnostic output format (also emits structured JSON for `--emit=plan`) |
 
 ## `noev test`
 
@@ -88,7 +91,8 @@ noev test [OPTIONS] [PATH] [FILTER]
 | `--llvm-passes <PIPELINE>` | Custom LLVM pass pipeline (overrides `default<O*>`) |
 | `--llvm-arg <ARG>` | Forward a native CLI flag to LLVM (repeatable) |
 | `--nocapture` | Print test stdout as it runs instead of hiding output for passing tests |
-| `--message-format <human\|short>` | Diagnostic output format |
+| `--doc` | Extract and run fenced `` ```noev `` code blocks from `///` doc comments |
+| `--message-format <human\|short\|json>` | Output format (`json` emits NDJSON per-test events and summary on stdout) |
 
 ## `noev export`
 
@@ -161,6 +165,24 @@ Start the Language Server Protocol server over standard input and output.
 
 ```bash
 noev lsp
+```
+
+## `noev mcp`
+
+Start a thin stdio Model Context Protocol (MCP) JSON-RPC server exposing `noev_check`, `noev_run`, `noev_test`, `noev_expand`, `noev_symbols`, `noev_explain`, and `noev_guide`.
+
+```bash
+noev mcp
+```
+
+## `noev explain` and `noev guide`
+
+Print a rule explanation and wrong/fixed example for any error code (`N001`–`N024`) or topic, or print the concise `syntax.md` quick reference.
+
+```bash
+noev explain N005
+noev explain list
+noev guide
 ```
 
 ## Environment variables

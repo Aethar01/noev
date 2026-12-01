@@ -31,6 +31,7 @@ pub fn explain(query: &str) -> Option<String> {
         "circuit" | "circuits" | "sample" | "execution" => Some(TOPIC_CIRCUITS.to_string()),
         "ket" | "kets" | "bra" | "bras" | "expectation" => Some(TOPIC_KETS.to_string()),
         "test" | "testing" => Some(TOPIC_TESTING.to_string()),
+        "where" | "generics" => Some(TOPIC_WHERE.to_string()),
         "rust" | "rust-diff" | "qiskit" => Some(TOPIC_RUST_DIFF.to_string()),
         _ => None,
     }
@@ -50,6 +51,7 @@ pub fn code_index() -> String {
          \x20 circuits       `sample`, `circuit fn`, and circuit vs shot-by-shot execution\n\
          \x20 kets           Ket literals, bra tests, expectation values, and amplitudes\n\
          \x20 testing        `test fn`, `--doc`, and `std::testing` assertions\n\
+         \x20 where          Equality constraints (`R == C`, `T == Qubit`) and `where` blocks\n\
          \x20 rust-diff      Key syntax differences from Rust and Qiskit\n",
     );
     out
@@ -513,18 +515,47 @@ Testing in Noev (`spec/testing.md`)
 - Run with `noev test [PATH] [FILTER] [--seed N] [--doc] [--message-format=json]`.
 - Exact quantum assertions live in `std::testing`:
   `use std::testing::{assert_approx, assert_complex_approx, assert_state_close, assert_unitary_close}`
-- Run `///` documentation examples with `noev test --doc <file-or-pkg>`.
+- Doc-tests (`noev test --doc <file-or-pkg>`):
+  - Fenced ```noev blocks in `///` doc comments automatically see all non-test items
+    defined in the same file, so you can call the documented function directly.
+  - Bare statements are auto-wrapped in a `test fn` (helper `fn`/`struct` definitions are
+    kept at top level). Tag blocks with `noev,compile_fail`, `noev,fail`, or `noev,ignore`.
+";
+
+const TOPIC_WHERE: &str = "\
+Constrained Methods, Equality Constraints, and `where` Blocks (`spec/types.md` §6)
+
+- `where` clauses accept both trait bounds (`T: Copy`) and equality constraints
+  (`T == Qubit`, `R == C`, `R == 2`, `R == 2 * C`).
+- Methods inside a generic `struct` or `enum` can constrain enclosing type/size parameters
+  individually or in a shared `where ... { fn ... }` grouping block:
+
+    struct Matrix<const R: Int, const C: Int> {
+        data: [[Int; C]; R]
+
+        where R == C {
+            pub fn trace(ref self) -> Int { ... }
+        }
+
+        pub fn det(ref self) -> Int where R == 2, C == 2 { ... }
+    }
+
+- Free functions using `where` must declare their generic parameters in `<...>`:
+  `fn dot<const A: Int, const B: Int>(a: [Int; A], b: [Int; B]) -> Int where A == B { ... }`
 ";
 
 const TOPIC_RUST_DIFF: &str = "\
 Key Differences from Rust & Qiskit (`spec/syntax.md` §1)
 
 - References: `ref x` / `mut x` / `ref T` / `mut T` (not `&x` / `&mut x`).
+- Method receivers: bare `self` is invalid — always write `ref self`, `mut self`, or `mv self`.
 - Moves: explicit `mv x` (no implicit move of linear/affine values).
 - Logic: `and`, `or`, `not` (not `&&`, `||`, `!`).
 - Casts: `Float(n)`, `Int(x)` (not `n as Float`).
-- Methods: declared inside `struct Foo { fn ... }` (not `impl Foo { ... }`).
+- Methods: declared inside `struct Foo { fn ... }` (not `impl Foo { ... }`); use `where`
+  blocks inside `struct`/`enum` for specialized methods.
 - Lifetimes: place-based `ref[a] T` (no `'a` lifetime parameters).
+- Module root: `pkg::...` (not `crate::...`).
 - Controlled gates: `ctrl a { b.x() }`, `ctrl a, b { c.x() }` (not `cx`/`cnot`/`ccx`).
 - Output: `print(\"x = {x}\")` (no `!` macros like `println!`).
 ";

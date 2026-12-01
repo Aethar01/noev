@@ -20,6 +20,7 @@ Everything in the **prelude** is available without `use`. Other standard library
 | `std::iter` | `Iterator` |
 | `std::collections` | `Map`, `Set` |
 | `std::quantum` | `Oracle`, `Ansatz`, `Hamiltonian`, `prepare_ansatz`, `vqe_energy`, `uniform`, `qft`, `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `QInt` |
+| `std::testing` | `assert_approx`, `assert_complex_approx`, `assert_state_close`, `assert_unitary_close` |
 | `std::io` | `stdout`, `stderr`, `stdin`, `IoStream`, `Stdin` |
 | `std::env` | `var`, `args`, `current_dir` |
 | `std::fs` | `read_to_string`, `read`, `write`, `write_bytes`, `exists`, `create_dir_all`, `remove_file` |
@@ -158,3 +159,18 @@ Plain TCP sockets (affine handles):
 
 - `TcpStream`: `TcpStream::connect(addr: String) -> Result<TcpStream, String>`, `read(ref self, max_bytes: Int) -> Result<Vec<u8>, String>`, `read_to_string(ref self) -> Result<String, String>`, `write(ref self, data: ref Vec<u8>) -> Result<Int, String>`, `write_str(ref self, s: String) -> Result<Int, String>`, `flush(ref self) -> Result<(), String>`, `shutdown(ref self) -> Result<(), String>`, `close(mv self)`
 - `TcpListener`: `TcpListener::bind(addr: String) -> Result<TcpListener, String>`, `local_addr(ref self) -> Result<String, String>`, `accept(ref self) -> Result<TcpStream, String>`, `close(mv self)`
+
+---
+
+## Testing assertions (`std::testing`)
+
+```noev
+use std::testing::{assert_approx, assert_complex_approx, assert_state_close, assert_unitary_close}
+```
+
+| Function | Signature | Notes |
+| --- | --- | --- |
+| `assert_approx` | `fn(actual: Float, expected: Float, eps: Float)` | Asserts `\|actual - expected\| <= eps` |
+| `assert_complex_approx` | `fn(actual: Complex, expected: Complex, eps: Float)` | Asserts `\|actual - expected\| <= eps` |
+| `assert_state_close` | `fn<const N: Int>(actual: [Complex; N], expected: [Complex; N], eps: Float)` | Compares statevectors up to global phase |
+| `assert_unitary_close` | `fn<const N: Int>(actual: [[Complex; N]; N], expected: [[Complex; N]; N], eps: Float)` | Compares unitary matrices up to global phase |

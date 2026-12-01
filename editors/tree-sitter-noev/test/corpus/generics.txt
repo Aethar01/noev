@@ -230,3 +230,91 @@ fn widen<const N: Int>(r: [Qubit; 2 * N]) -> [Qubit; N + 1] {}
         left: (identifier)
         right: (integer)))
     body: (block)))
+
+================================================================================
+Where equality constraints and where blocks
+================================================================================
+
+struct Matrix<const R: Int, const C: Int> {
+    data: [[Int; C]; R]
+
+    where R == C {
+        pub fn trace(ref self) -> Int { 0 }
+    }
+
+    fn det(ref self) -> Int where R == 2, C == 2 { 0 }
+    fn doubled(ref self) -> Int where R == 2 * C { 0 }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_item
+    (type_identifier)
+    (type_parameters
+      (size_parameter
+        (identifier)
+        (type_path
+          (type_identifier)))
+      (size_parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (field_declaration
+      (field_identifier)
+      (array_type
+        (array_type
+          (type_path
+            (type_identifier))
+          (identifier))
+        (identifier)))
+    (where_block
+      (where_clause
+        (where_predicate
+          (type_identifier)
+          (type_path
+            (type_identifier))))
+      (function_item
+        (visibility_modifier)
+        (identifier)
+        (parameters
+          (self_parameter
+            (ownership)
+            (self)))
+        (type_path
+          (type_identifier))
+        (block
+          (integer))))
+    (function_item
+      (identifier)
+      (parameters
+        (self_parameter
+          (ownership)
+          (self)))
+      (type_path
+        (type_identifier))
+      (where_clause
+        (where_predicate
+          (type_identifier)
+          (integer))
+        (where_predicate
+          (type_identifier)
+          (integer)))
+      (block
+        (integer)))
+    (function_item
+      (identifier)
+      (parameters
+        (self_parameter
+          (ownership)
+          (self)))
+      (type_path
+        (type_identifier))
+      (where_clause
+        (where_predicate
+          (type_identifier)
+          (where_size_expression
+            (integer)
+            (identifier))))
+      (block
+        (integer)))))

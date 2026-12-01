@@ -1,6 +1,6 @@
 # Noev Syntax & Reference
 
-A concise, self-contained reference for writing and verifying Noev (0.7) programs.
+A concise, self-contained reference for writing and verifying Noev (0.6.1) programs.
 Read this once instead of guessing from Rust, Python, or Qiskit.
 
 ## 1. Key Differences from Rust and Qiskit
@@ -8,11 +8,13 @@ Read this once instead of guessing from Rust, Python, or Qiskit.
 | If you are used to… | Write in Noev | Notes |
 | --- | --- | --- |
 | `&x`, `&mut x`, `&T`, `&mut T` | `ref x`, `mut x`, `ref T`, `mut T` | References auto-deref; there is no `*` |
+| `fn f(self)` / `fn f(&self)` | `fn f(mv self)` / `fn f(ref self)` / `fn f(mut self)` | Bare `self` is invalid; always specify `ref`, `mut`, or `mv` |
 | Implicit move | `mv x` | Every ownership move is written `mv` (`N001`) |
 | `&&`, `\|\|`, `!cond` | `and`, `or`, `not cond` | Bitwise ops are `&`, `\|`, `^`, `~`; `!` is only for `ctrl !a` |
 | `x as Float` | `Float(x)` | Lossy conversions are methods (`f.round()`, `f.floor()`) |
 | `impl S { fn f(&mut self) {} }` | Put methods inside `struct S { ... }` | `impl Trait for Type` is for traits only; use `where R == C { fn ... }` or `where T == Qubit` inside `struct`/`enum` for specialized methods |
 | `fn f<'a>(x: &'a T) -> &'a T` | `fn f(x: ref T) -> ref[x] T` | Place-based borrows; no lifetime parameters or HRTB |
+| `use crate::foo` | `use pkg::foo` | Package root is `pkg` (not `crate`) |
 | `cx(a, b)`, `ccx(a, b, c)`, `cz(a, b)` | `ctrl a { b.x() }`, `ctrl a, b { c.x() }`, `ctrl a { b.z() }` | Negative control: `ctrl !a { b.x() }` |
 | `println!("x = {}", x)` | `print("x = {x}")` | No `!` macros; `{expr:spec}` string interpolation |
 | `;` at end of every line | Optional | Newlines terminate statements |
@@ -133,6 +135,33 @@ struct AnsatzState {
     }
 }
 ```
+
+### Constrained Methods (`where` Blocks & Equality Clauses)
+```noev
+struct Matrix<const R: Int, const C: Int> {
+    data: [[Float; C]; R]
+
+    where R == C {
+        pub fn trace(ref self) -> Float {
+            let mut sum = 0.0
+            for i in 0..R { sum += self.data[i][i] }
+            sum
+        }
+    }
+
+    pub fn det(ref self) -> Float where R == 2, C == 2 {
+        self.data[0][0] * self.data[1][1] - self.data[0][1] * self.data[1][0]
+    }
+}
+
+struct Holder<T> {
+    value: T
+    where T == Qubit { rev fn flip(mut self) { self.value.x() } }
+    where T: Copy { fn get(ref self) -> T { self.value } }
+}
+```
+Free functions with `where` must declare their generic parameters in `<...>`, e.g.
+`fn dot<const A: Int, const B: Int>(a: [Float; A], b: [Float; B]) -> Float where A == B { ... }`.
 
 ### Compute / Use / Uncompute (`with` / `do`)
 ```noev

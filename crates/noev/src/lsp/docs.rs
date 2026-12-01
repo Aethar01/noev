@@ -379,6 +379,13 @@ pub fn keyword(word: &str) -> Option<(&'static str, &'static str)> {
             "Stops the program if `cond` is false, and lets the compiler use it as a fact (for \
              example that two indices differ).",
         ),
+        "where" => (
+            "where T: Bound, R == C / where R == C { fn … }",
+            "Constrains generic type or size parameters with trait bounds (`T: Copy`) or \
+             equality constraints (`T == Qubit`, `R == C`, `R == 2`). Inside a `struct` or \
+             `enum`, a `where … { fn … }` block applies shared constraints to every method \
+             inside it.",
+        ),
         _ => return None,
     })
 }

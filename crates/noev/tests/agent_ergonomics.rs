@@ -37,7 +37,7 @@ fn guide_and_explain_commands() {
     assert!(stdout.contains("# Noev Syntax & Reference"));
     assert!(stdout.contains("N001"));
 
-    for q in ["N001", "n005", "3", "rust-diff", "list"] {
+    for q in ["N001", "n005", "3", "rust-diff", "where", "list"] {
         let out = noev().args(["explain", q]).output().expect("run explain");
         assert!(out.status.success(), "explain {q} failed");
         assert!(!out.stdout.is_empty());
@@ -139,6 +139,20 @@ fn qiskit_gates() {
         .join("\n");
     assert!(joined2.contains("ctrl a { b.x() }"), "missing cx hint:\n{joined2}");
     assert!(joined2.contains("adj q.s()"), "missing sdg hint:\n{joined2}");
+
+    // Check `use crate::...` Rust prior hint.
+    let crate_use = noev()
+        .args(["check", "--message-format=json", "-e", "use crate::foo\nfn main() {}"])
+        .output()
+        .expect("check crate use");
+    let crate_diags = parse_ndjson(&String::from_utf8_lossy(&crate_use.stderr));
+    assert!(
+        crate_diags[0]["help"]
+            .as_str()
+            .unwrap_or("")
+            .contains("pkg"),
+        "expected pkg hint for `use crate::`: {crate_diags:?}"
+    );
 }
 
 #[test]
@@ -310,9 +324,18 @@ fn doctests_run_pass_compile_fail_and_ignore() {
         &file,
         r#"/// Prepares |1>.
 ///
+/// Calls the documented function directly:
 /// ```noev
+/// assert flip() == 1
+/// ```
+///
+/// Helper function + bare statements without `fn main`:
+/// ```noev
+/// rev fn toggle(q: mut Qubit) {
+///     q.x()
+/// }
 /// let q = |0>
-/// q.x()
+/// toggle(q)
 /// assert mv q.measure() == 1
 /// ```
 ///
@@ -353,7 +376,7 @@ pub fn flip() -> Bit {
     let events = parse_ndjson(&String::from_utf8_lossy(&out.stdout));
     let summary = events.last().expect("summary");
     assert_eq!(summary["event"], "summary");
-    assert_eq!(summary["passed"], 2);
+    assert_eq!(summary["passed"], 3);
     assert_eq!(summary["failed"], 0);
     assert_eq!(summary["ignored"], 1);
 

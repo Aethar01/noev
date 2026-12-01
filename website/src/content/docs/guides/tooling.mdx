@@ -35,12 +35,31 @@ Run tests on a file, package (`noev.toml`), or directory:
 noev test                           # discover and run package tests
 noev test bell.nv --seed 42         # reproducible run on one file
 noev test correlation               # filter tests by substring
+noev test --doc bell.nv             # run ```noev examples in /// doc comments
+noev test --message-format=json     # NDJSON per-test and summary events
 noev test --compile                 # run as a compiled Cranelift binary
 noev test --codegen=llvm            # run as an LLVM -O2 binary
 noev test --list                    # list matching tests without running
 ```
 
-Each test runs with an isolated quantum state and deterministic per-test seed derived from `--seed`. On failure, `noev test` prints the failure diagnostic and the exact `--seed` to reproduce it.
+Each test runs with an isolated quantum state and deterministic per-test seed derived from `--seed`. On failure, `noev test` prints the failure diagnostic and the exact `--seed` to reproduce it. For exact numerical and global-phase-invariant statevector/unitary checks, import `std::testing::{assert_approx, assert_complex_approx, assert_state_close, assert_unitary_close}`.
+
+## AI-agent tooling and auto-fixes
+
+Noev ships with built-in commands designed for automated workflows and coding agents:
+
+```bash
+noev guide                                       # concise syntax, stdlib, and N001–N024 guide (also at /syntax.md)
+noev explain N005                                # rule + wrong/fixed example for any error code or topic
+noev check --message-format=json file.nv         # NDJSON diagnostics with machine-applicable edit payloads
+noev check --fix file.nv                         # auto-apply unambiguous fixes (mv, mut, imports, Rust syntax)
+noev check - < file.nv                           # check from stdin (or `-e 'code'`)
+noev run -e 'print(1 + 2)'                       # run inline snippets (auto-wrapped in fn main)
+noev build --emit=plan --message-format=json f.nv # structured JSON circuit extraction plan
+noev mcp                                         # stdio MCP server exposing check/fix/run/test/expand/symbols/explain/guide
+```
+
+`noev new` and `noev init` also scaffold a minimal `AGENTS.md` pointing agents to `noev guide`, `noev check --fix`, and `noev test`.
 
 ## Packages (`noev.toml`)
 

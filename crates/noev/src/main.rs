@@ -196,8 +196,9 @@ enum Command {
     Mcp,
 
     /// Explain an ownership error code (`N001`–`N024`) or language topic
+    /// (`ownership`, `borrowing`, `reversibility`, `circuits`, `kets`, `testing`, `where`, `rust-diff`, `list`)
     Explain {
-        /// Error code (e.g. `N005`) or topic (`ownership`, `borrowing`, `reversibility`, `circuits`, `kets`, `testing`, `rust-diff`, `list`)
+        /// Error code (e.g. `N005`) or topic (`list` to show all)
         topic: Option<String>,
     },
 
@@ -1806,7 +1807,7 @@ fn plan_json(checked: &Checked) -> String {
             serde_json::json!({
                 "location": loc(span),
                 "quantum": info.quantum,
-                "is_circuit": info.quantum && info.not_circuit.is_none(),
+                "is_circuit": info.quantum && reason.is_none(),
                 "mode": mode,
                 "reason": reason.as_ref().map(|(r, _)| r),
                 "reason_location": reason.as_ref().map(|(_, s)| loc(*s)),
@@ -1831,7 +1832,7 @@ fn plan_json(checked: &Checked) -> String {
                 "name": ast.name(decl.name),
                 "location": loc(decl.span),
                 "quantum": info.quantum,
-                "is_circuit": info.not_circuit.is_none(),
+                "is_circuit": reason.is_none(),
                 "mode": mode,
                 "reason": reason.as_ref().map(|(r, _)| r),
                 "reason_location": reason.as_ref().map(|(_, s)| loc(*s)),

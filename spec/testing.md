@@ -109,9 +109,12 @@ needed to reproduce the run, and exits with status `1`.
 
 With `--doc`, `noev test` scans `///` doc-comment blocks in the target `.nv` files for
 fenced `` ```noev `` (or untagged `` ``` ``) code blocks. Blocks tagged `noev,ignore` are
-skipped; blocks tagged `noev,compile_fail` must fail to type/ownership-check. If a block
-does not define `fn main` or a `test fn`, its statements are wrapped automatically in a
-`test fn` (hoisting any leading `use` statements) and executed.
+skipped; blocks tagged `noev,compile_fail` must fail to type/ownership-check. Every
+doc-test automatically sees all non-test items defined in its host `.nv` file, so examples
+can call the documented function directly. If a block does not define `fn main` or a
+`test fn`, leading `use` imports and helper `fn`/`struct`/`enum` definitions are kept at
+module scope while the remaining statements are wrapped automatically in a `test fn` and
+executed.
 
 ## 5. Assertion helpers (`std::testing`)
 
