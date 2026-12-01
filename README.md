@@ -41,7 +41,7 @@ $ noev run examples/bell.nv --seed 7
 P(11) = 0.474, most likely: 00
 ```
 
-> **Status: 0.6.** The compiler implements the language specification in [`spec/`](spec/README.md): linear quantum ownership, generics and traits, closures and `impl Trait`, `std::quantum` algorithms (`qft`, `grover_search`, `QInt`), `with`/`do` uncomputation, negative controls, block `adj`, `measure_reset`, `?`, non-lexical lifetimes, modules and Git/semver packages, Cranelift and LLVM native code generation with `-g` DWARF debug info, OpenQASM 3 and QIR 1.0 export, Rust/Python/C interop, plug-in backends, a built-in test runner, `noev fmt`/`doc`/`repl`/`expand`, an upgraded LSP server, and a VS Code extension. Expect changes before 1.0.
+> **Status: 0.6.1.** The compiler implements the language specification in [`spec/`](spec/README.md): linear quantum ownership, generics and traits, `where` equality constraints and struct/enum `where` blocks, closures and `impl Trait`, `std::quantum` algorithms (`qft`, `grover_search`, `QInt`) and `std::testing` quantum assertions, `with`/`do` uncomputation, negative controls, block `adj`, `measure_reset`, `?`, non-lexical lifetimes, modules and Git/semver packages, Cranelift and LLVM native code generation with `-g` DWARF debug info, OpenQASM 3 and QIR 1.0 export, Rust/Python/C interop, plug-in backends, a built-in test & doc-test runner, `noev check --fix`/`fmt`/`doc`/`repl`/`expand`/`explain`/`guide`/`mcp`, an upgraded LSP server, and a VS Code extension. Expect changes before 1.0.
 
 ---
 

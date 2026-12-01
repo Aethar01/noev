@@ -2,7 +2,7 @@
   "name": "noev-vscode",
   "displayName": "Noev",
   "description": "Syntax highlighting, diagnostics, hover, completions, inlay hints, formatting, and LSP support for the Noev hybrid classical-quantum language.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "noev-lang",
   "license": "MIT",
   "repository": {

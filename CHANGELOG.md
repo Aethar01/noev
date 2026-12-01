@@ -7,6 +7,23 @@ before 1.0.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-01
+
+### Language
+
+- Added equality constraints in `where` clauses (`where T == Qubit`, `where R == C`, `where R == 2`, `where R == 2 * C`) and `where … { fn … }` grouping blocks inside `struct` and `enum` definitions (including enclosing-parameter trait/`Copy` bounds, per-method scoping, const-size bounds proofs, and full interpreter/Cranelift/LLVM, LSP, and Tree-sitter support).
+
+### Standard Library
+
+- Added `std::testing` (`assert_approx`, `assert_complex_approx`, global-phase-invariant `assert_state_close`, and `assert_unitary_close`) with auto-import diagnostics and LSP completions.
+
+### Tooling & AI-Agent Ergonomics
+
+- Added `spec/syntax.md` (published at `/syntax.md` and embedded via `noev guide`), `noev explain <CODE|TOPIC>` (covering `N001`–`N024` and core topics), and minimal `AGENTS.md` scaffolding in `noev new`/`init`.
+- Added structured `Suggestion`/`TextEdit` payloads on `Diagnostic` (emitted in `--message-format=json` and shared with LSP quick-fixes) and `noev check --fix` for auto-applying machine-applicable fixes (`N001`, `N004`, `N015`, `N016`, missing `std::*` imports, and Rust syntax fixes).
+- Added prior-aware diagnostics catching common Rust and Qiskit syntax (`&`/`&mut`, inherent `impl`, `'a` lifetimes, `!` macros, `use crate::…`, `cx`/`cnot`/`ccx`/`sdg`/`tdg`) and per-function ownership checking (`check_ownership_ignoring`) to suppress cascading `N003` errors in functions with prior parse/type errors.
+- Added `--message-format=json` output for `noev test` and `noev build --emit=plan`, stdin (`-`) and inline (`-e`) support for `noev check` and `noev run`, runnable `///` doc-tests via `noev test --doc` (with host-file item scoping), a thin stdio MCP server (`noev mcp`), and the 20-task agent eval suite under `evals/`.
+
 ## [0.6.0] - 2026-11-28
 
 ### Tooling
