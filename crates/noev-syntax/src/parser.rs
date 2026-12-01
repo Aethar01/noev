@@ -905,7 +905,7 @@ impl Parser<'_> {
         let (name, name_span) = self.name("a struct name");
         let generics = self.generics();
         let field_mark = self.ast.mark::<FieldDecl>();
-        let method_mark = self.ast.mark::<FnId>();
+        let mut methods = Vec::new();
         self.skip_newlines();
         if self.expect(TokenKind::LBrace, "`{`") {
             loop {
@@ -920,9 +920,16 @@ impl Parser<'_> {
                 }
                 let start = self.span();
                 let vis = self.vis();
-                if self.at_fn_start() {
+                if self.starts_where_block() {
+                    if self.span() != start {
+                        let span = start.to(self.prev_span());
+                        self.error(span, "a `where` block cannot be marked `pub`")
+                            .with_help_mut("mark the methods inside the `where` block instead");
+                    }
+                    self.where_block(&[], &mut methods);
+                } else if self.at_fn_start() {
                     let method = self.fn_decl(true, vis);
-                    self.ast.push_to(method);
+                    methods.push(method);
                 } else if self.at(TokenKind::Ident) {
                     let (name, _) = self.name("a field name");
                     self.expect(TokenKind::Colon, "`:` and the field's type");
@@ -935,17 +942,22 @@ impl Parser<'_> {
                         span,
                     });
                 } else {
-                    self.expected("a field or `fn`");
+                    self.expected("a field, `fn`, or `where` block");
                     self.recover_member();
                 }
             }
             self.expect(TokenKind::RBrace, "`}`");
         }
+        let fields = self.ast.finish(field_mark);
+        let method_mark = self.ast.mark::<FnId>();
+        for method in methods {
+            self.ast.push_to(method);
+        }
         ItemKind::Struct {
             name,
             name_span,
             generics,
-            fields: self.ast.finish(field_mark),
+            fields,
             methods: self.ast.finish(method_mark),
             is_extern_c,
         }
@@ -956,7 +968,7 @@ impl Parser<'_> {
         let (name, name_span) = self.name("an enum name");
         let generics = self.generics();
         let variant_mark = self.ast.mark::<VariantDecl>();
-        let method_mark = self.ast.mark::<FnId>();
+        let mut methods = Vec::new();
         self.skip_newlines();
         if self.expect(TokenKind::LBrace, "`{`") {
             loop {
@@ -971,9 +983,16 @@ impl Parser<'_> {
                 }
                 let start = self.span();
                 let vis = self.vis();
-                if self.at_fn_start() {
+                if self.starts_where_block() {
+                    if self.span() != start {
+                        let span = start.to(self.prev_span());
+                        self.error(span, "a `where` block cannot be marked `pub`")
+                            .with_help_mut("mark the methods inside the `where` block instead");
+                    }
+                    self.where_block(&[], &mut methods);
+                } else if self.at_fn_start() {
                     let method = self.fn_decl(true, vis);
-                    self.ast.push_to(method);
+                    methods.push(method);
                 } else if self.at(TokenKind::Ident) {
                     if self.span() != start {
                         let span = start.to(self.prev_span());
@@ -983,18 +1002,81 @@ impl Parser<'_> {
                     let variant = self.variant();
                     self.ast.push_to(variant);
                 } else {
-                    self.expected("a variant or `fn`");
+                    self.expected("a variant, `fn`, or `where` block");
                     self.recover_member();
                 }
             }
             self.expect(TokenKind::RBrace, "`}`");
         }
+        let variants = self.ast.finish(variant_mark);
+        let method_mark = self.ast.mark::<FnId>();
+        for method in methods {
+            self.ast.push_to(method);
+        }
         ItemKind::Enum {
             name,
             name_span,
             generics,
-            variants: self.ast.finish(variant_mark),
+            variants,
             methods: self.ast.finish(method_mark),
+        }
+    }
+
+    /// Whether the current position starts a `where pred, ... { fn ... }` grouping block
+    /// inside a struct or enum (distinguishing it from a field `where: Type` or variant `where`).
+    fn starts_where_block(&self) -> bool {
+        self.nth_is_word(0, "where")
+            && self.nth(1).kind == TokenKind::Ident
+            && matches!(self.nth(2).kind, TokenKind::Colon | TokenKind::EqEq)
+    }
+
+    /// Parses `where preds { fn ... }` inside a struct or enum, attaching `preds` (plus any
+    /// `inherited` outer `where` block predicates) to every method defined inside.
+    fn where_block(&mut self, inherited: &[WherePred], out: &mut Vec<FnId>) {
+        let preds = self.where_clause();
+        let mut combined: Vec<WherePred> = inherited.to_vec();
+        combined.extend_from_slice(self.ast.list(preds));
+        self.skip_newlines();
+        if self.expect(TokenKind::LBrace, "`{`") {
+            loop {
+                while matches!(
+                    self.kind(),
+                    TokenKind::Newline | TokenKind::Semi | TokenKind::Comma
+                ) {
+                    self.bump();
+                }
+                if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                    break;
+                }
+                let start = self.span();
+                let vis = self.vis();
+                if self.starts_where_block() {
+                    if self.span() != start {
+                        let span = start.to(self.prev_span());
+                        self.error(span, "a `where` block cannot be marked `pub`")
+                            .with_help_mut("mark the methods inside the `where` block instead");
+                    }
+                    self.where_block(&combined, out);
+                } else if self.at_fn_start() {
+                    let method = self.fn_decl(true, vis);
+                    let existing: Vec<WherePred> =
+                        self.ast.list(self.ast.function(method).generics.wheres).to_vec();
+                    let mark = self.ast.mark::<WherePred>();
+                    for &p in &combined {
+                        self.ast.push_to(p);
+                    }
+                    for p in existing {
+                        self.ast.push_to(p);
+                    }
+                    let merged = self.ast.finish(mark);
+                    self.ast.function_mut(method).generics.wheres = merged;
+                    out.push(method);
+                } else {
+                    self.expected("`fn` or nested `where` block");
+                    self.recover_member();
+                }
+            }
+            self.expect(TokenKind::RBrace, "`}`");
         }
     }
 
@@ -1332,8 +1414,8 @@ impl Parser<'_> {
         self.ty()
     }
 
-    /// `where T: Bound, U: Bound` after a signature, if there is one, on the same line or
-    /// the next.
+    /// `where T: Bound, R == C, R == 2` after a signature or heading a `where` block, on the
+    /// same line or the next.
     fn where_clause(&mut self) -> List<WherePred> {
         use TokenKind::*;
         let next_line = self.at(Newline) && self.nth_is_word(1, "where");
@@ -1350,13 +1432,25 @@ impl Parser<'_> {
             if !self.at(Ident) {
                 break;
             }
+            // Stop before `adj = …` / `ctrl = …` clauses following a trailing comma.
+            if (self.nth_is_word(0, "adj") || self.nth_is_word(0, "ctrl"))
+                && self.nth(1).kind == Eq
+            {
+                break;
+            }
             let start = self.span();
             let (name, _) = self.name("a parameter's name");
-            self.expect(Colon, "`:` and its bounds");
-            let bounds = self.bounds();
+            let kind = if self.eat(EqEq) {
+                let rhs = self.where_eq_rhs();
+                WherePredKind::Eq(rhs)
+            } else {
+                self.expect(Colon, "`:` or `==`");
+                let bounds = self.bounds();
+                WherePredKind::Bounds(bounds)
+            };
             self.ast.push_to(WherePred {
                 name,
-                bounds,
+                kind,
                 span: start.to(self.prev_span()),
             });
             if !self.eat(Comma) {
@@ -1364,6 +1458,26 @@ impl Parser<'_> {
             }
         }
         self.ast.finish(mark)
+    }
+
+    /// The right-hand side of `P == RHS` in a `where` clause: a type (`Qubit`, `[Qubit; N]`),
+    /// a size literal (`2`), a size parameter (`C`), or a size expression (`2 * C`, `{C + 1}`).
+    fn where_eq_rhs(&mut self) -> TypeId {
+        use TokenKind::*;
+        let start = self.span();
+        if matches!(self.kind(), Int | Ident)
+            && matches!(
+                self.nth(1).kind,
+                Plus | Minus | Star | Slash | Percent | Shl | Shr
+            )
+        {
+            let expr = self.expr_no_struct();
+            return self.ast.push_type(TypeExpr {
+                kind: TypeKind::SizeExpr(expr),
+                span: start.to(self.prev_span()),
+            });
+        }
+        self.type_arg()
     }
 }
 

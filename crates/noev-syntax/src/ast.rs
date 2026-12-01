@@ -2185,13 +2185,23 @@ pub enum BoundArg {
     },
 }
 
-/// `T: Bound + …` in a `where` clause.
+/// The constraint in a [`WherePred`]: either trait bounds (`T: Bound`) or an equality
+/// constraint (`T == Qubit`, `R == C`, `R == 2`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WherePredKind {
+    /// `T: Bound + …`
+    Bounds(List<Bound>),
+    /// `T == Type` or `R == Size`
+    Eq(TypeId),
+}
+
+/// `T: Bound + …` or `R == C` in a `where` clause or `where` block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WherePred {
     /// The parameter.
     pub name: Symbol,
-    /// Its bounds.
-    pub bounds: List<Bound>,
+    /// Its bounds or equality target.
+    pub kind: WherePredKind,
     /// Where it is.
     pub span: Span,
 }

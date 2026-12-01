@@ -1,0 +1,156 @@
+// Constrained methods via `where` clauses and `where` blocks (`spec/types.md` §6).
+
+struct Matrix<const R: Int, const C: Int> {
+    data: [[Int; C]; R]
+
+    where R == C {
+        fn trace(ref self) -> Int {
+            let mut sum = 0
+            for i in 0..R {
+                sum += self.data[i][i]
+            }
+            sum
+        }
+
+        fn diag(ref self) -> [Int; R] {
+            let mut out = [0; R]
+            for i in 0..R {
+                out[i] = self.data[i][i]
+            }
+            out
+        }
+    }
+
+    fn det(ref self) -> Int where R == 2, C == 2 {
+        self.data[0][0] * self.data[1][1] - self.data[0][1] * self.data[1][0]
+    }
+
+    fn doubled_rows(ref self) -> Int where R == 2 * C {
+        R + C
+    }
+}
+
+struct Holder<T> {
+    value: T
+
+    where T == Qubit {
+        rev fn flip(mut self) {
+            self.value.x()
+        }
+
+        fn measure_inner(mv self) -> Bit {
+            mv self.value.measure()
+        }
+    }
+
+    where T: Copy {
+        fn get(ref self) -> T {
+            self.value
+        }
+    }
+}
+
+struct QReg<const N: Int> {
+    qs: [Qubit; N]
+
+    where N == 2 {
+        rev fn entangle(mut self) {
+            self.qs[0].h()
+            ctrl self.qs[0] { self.qs[1].x() }
+        }
+
+        fn measure_pair(mv self) -> [Bit; 2] {
+            mv self.qs.measure()
+        }
+    }
+}
+
+enum Wrap<T> {
+    One(T)
+    Empty
+
+    where T: Copy {
+        fn unwrap_or(ref self, fallback: T) -> T {
+            match self {
+                Wrap::One(v) => v,
+                Wrap::Empty => fallback,
+            }
+        }
+    }
+
+    where T == Qubit {
+        fn measure_or_zero(mv self) -> Bit {
+            match mv self {
+                Wrap::One(q) => mv q.measure(),
+                Wrap::Empty => 0,
+            }
+        }
+    }
+}
+
+struct ContextualField {
+    where: Int
+
+    fn read(ref self) -> Int {
+        self.where
+    }
+}
+
+fn dot_same<const A: Int, const B: Int>(a: [Int; A], b: [Int; B]) -> Int where A == B {
+    let mut acc = 0
+    for i in 0..A {
+        acc += a[i] * b[i]
+    }
+    acc
+}
+
+test fn matrix_where_blocks_and_clauses() {
+    let m2 = Matrix { data: [[1, 2], [3, 4]] }
+    assert m2.trace() == 5
+    assert m2.diag() == [1, 4]
+    assert m2.det() == -2
+
+    let m3 = Matrix { data: [[2, 0, 0], [0, 3, 0], [0, 0, 5]] }
+    assert m3.trace() == 10
+    assert m3.diag() == [2, 3, 5]
+
+    let rect = Matrix { data: [[1, 2], [3, 4], [5, 6], [7, 8]] }
+    assert rect.doubled_rows() == 6
+}
+
+test fn holder_quantum_and_copy_where_blocks() {
+    let hq = Holder { value: |0> }
+    hq.flip()
+    assert mv hq.measure_inner() == 1
+
+    let hi = Holder { value: 42 }
+    assert hi.get() == 42
+    assert hi.get() == 42
+}
+
+test fn qreg_size_specialized_where_block() {
+    let d = sample 100 {
+        let r = QReg { qs: |00> }
+        r.entangle()
+        mv r.measure_pair()
+    }
+    assert d.count([0, 1]) == 0
+    assert d.count([1, 0]) == 0
+}
+
+test fn enum_where_blocks_and_free_fn_eq() {
+    let wi: Wrap<Int> = Wrap::One(9)
+    let we: Wrap<Int> = Wrap::Empty
+    assert wi.unwrap_or(0) == 9
+    assert we.unwrap_or(7) == 7
+
+    let wq: Wrap<Qubit> = Wrap::One(|1>)
+    let wqe: Wrap<Qubit> = Wrap::Empty
+    assert mv wq.measure_or_zero() == 1
+    assert mv wqe.measure_or_zero() == 0
+
+    let cf = ContextualField { where: 12 }
+    assert cf.read() == 12
+
+    assert dot_same([1, 2, 3], [4, 5, 6]) == 32
+}

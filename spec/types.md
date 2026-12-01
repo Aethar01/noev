@@ -503,6 +503,31 @@ impl Oracle<4> for Parity {
   implements it with several, `Twice::Out` is an error. A bound can fix one as for any
   trait: `S: Scale<Int, Out = Int>`.
 - Methods are written inside structs and enums, so `impl` is only for traits.
+- **Constrained methods and `where` blocks.** A method inside a generic `struct` or `enum`
+  may constrain its enclosing type or size parameters with a `where` clause — using trait
+  bounds (`where T: Copy`) or equality constraints (`where T == Qubit`, `where R == C`,
+  `where R == 2, C == 2`, `where R == 2 * C`). Equality constraints also work on free
+  functions. To avoid repeating a shared constraint across several methods, group them in a
+  `where` block inside the `struct` or `enum`:
+
+  ```noev
+  struct Matrix<const R: Int, const C: Int> {
+      data: [[Complex; C]; R]
+
+      where R == C {
+          pub fn trace(ref self) -> Complex { ... }
+          pub fn diag(ref self) -> [Complex; R] { ... }
+      }
+
+      pub fn det(ref self) -> Complex where R == 2, C == 2 { ... }
+  }
+  ```
+
+  Inside a constrained method's signature and body, equality constraints substitute the
+  parameter with its target type or size, and trait/`Copy` bounds apply only within that
+  method. At call sites, every constraint is checked against the concrete receiver and call
+  arguments. Method names remain unique within a struct or enum; use traits for overloaded
+  dispatch by type.
 - **Coherence**, as in Rust: an `impl` must be in the package of the trait or of the type, so
   two packages can never provide the same one.
 - A trait function declared `rev fn` is reversible in every `impl`, which is checked there.

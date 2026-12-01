@@ -731,11 +731,14 @@ fn generics_text(ast: &Ast, generics: Generics) -> String {
         })
         .collect();
     for w in ast.list(generics.wheres) {
-        parts.push(format!(
-            "where {}: {}",
-            ast.name(w.name),
-            bounds_text(w.bounds)
-        ));
+        match w.kind {
+            WherePredKind::Bounds(bounds) => parts.push(format!(
+                "where {}: {}",
+                ast.name(w.name),
+                bounds_text(bounds)
+            )),
+            WherePredKind::Eq(_) => parts.push(format!("where {} == _", ast.name(w.name))),
+        }
     }
     parts.join(", ")
 }
@@ -936,4 +939,44 @@ fn match_guards_and_or_patterns() {
         expr("match x { 0 | 1 => 1, n if n > 2 => n, _ => 0 }"),
         "(match x ((or 0 1) 1) (n n) (_ 0))"
     );
+}
+
+#[test]
+fn where_clauses_and_where_blocks_in_structs_and_enums() {
+    let parsed = parse(
+        "struct Matrix<const R: Int, const C: Int> {\n\
+             data: [[Int; C]; R]\n\
+             where: Int\n\
+             where R == C {\n\
+                 pub fn trace(ref self) -> Int { 0 }\n\
+                 where R == 2 {\n\
+                     fn det2(ref self) -> Int { 0 }\n\
+                 }\n\
+             }\n\
+             fn det(ref self) -> Int where R == 2, C == 2 { 0 }\n\
+         }\n\
+         enum Box<T> {\n\
+             Some(T)\n\
+             where T == Qubit {\n\
+                 fn flip(mut self) {}\n\
+             }\n\
+         }\n",
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let ast = &parsed.ast;
+    let items: Vec<&Item> = ast.list(ast.root).iter().map(|&i| ast.item(i)).collect();
+    let ItemKind::Struct { fields, methods, .. } = items[0].kind else {
+        panic!("expected struct");
+    };
+    assert_eq!(ast.list(fields).len(), 2); // `data` and contextual `where`
+    let methods = ast.list(methods);
+    assert_eq!(methods.len(), 3);
+    assert_eq!(ast.list(ast.function(methods[0]).generics.wheres).len(), 1);
+    assert_eq!(ast.list(ast.function(methods[1]).generics.wheres).len(), 2); // R == C + R == 2
+    assert_eq!(ast.list(ast.function(methods[2]).generics.wheres).len(), 2); // R == 2, C == 2
+    let ItemKind::Enum { methods: emethods, .. } = items[1].kind else {
+        panic!("expected enum");
+    };
+    assert_eq!(ast.list(emethods).len(), 1);
+    assert_eq!(ast.list(ast.function(ast.list(emethods)[0]).generics.wheres).len(), 1);
 }

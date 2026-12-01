@@ -191,13 +191,16 @@ generic     = IDENT [ ":" bounds ] [ "=" type ]         (* a type parameter; `= 
 bounds      = bound { "+" bound } ;
 bound       = path [ "<" bound_arg { "," bound_arg } [ "," ] ">" ] ;
 bound_arg   = type_arg | IDENT "=" type ;               (* `Measure<Result = Bit>` *)
-where_clause = "where" IDENT ":" bounds { "," IDENT ":" bounds } [ "," ] ;
+where_clause = "where" where_pred { "," where_pred } [ "," ] ;
+where_pred   = IDENT ":" bounds
+             | IDENT "==" ( type_arg | size_expr ) ;
+where_block  = where_clause "{" { ( fn_def | where_block ) sep } "}" ;
 
 struct_def  = "struct" IDENT [ generics ] "{" { member ( sep | "," ) } "}" ;
-member      = field | fn_def ;
+member      = field | fn_def | where_block ;
 field       = IDENT ":" type ;
 
-enum_def    = "enum" IDENT [ generics ] "{" { variant ( sep | "," ) } { fn_def sep } "}" ;
+enum_def    = "enum" IDENT [ generics ] "{" { ( variant | fn_def | where_block ) ( sep | "," ) } "}" ;
 variant     = IDENT
             | IDENT "(" type { "," type } [ "," ] ")"            (* values *)
             | IDENT "{" field { ( sep | "," ) field } [ "," ] "}" ;  (* named fields *)

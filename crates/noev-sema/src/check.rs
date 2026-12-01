@@ -362,6 +362,8 @@ pub struct FnInfo {
     pub adj_fn: Option<FnId>,
     /// Custom single-control function (`ctrl = ctrl_fn`) on `unsafe rev fn` (`spec/ownership.md` §11).
     pub ctrl_fn: Option<FnId>,
+    /// Enclosing type parameters constrained with `: Copy` by this method's `where` clause/block.
+    pub extra_copy: Vec<Ty>,
 }
 
 /// How a closure captures an outer local variable (`spec/types.md` §6).
@@ -709,6 +711,8 @@ pub fn check(ast: &Ast) -> (Typed, Vec<Diagnostic>) {
         impl_trait_counter: 0,
         current_fn: None,
         closure_stack: Vec::new(),
+        fn_constraints: FxHashMap::default(),
+        active_extra_copy: Vec::new(),
     };
     checker.collect();
     checker.check_bodies();
@@ -721,6 +725,22 @@ struct LoopCtx {
     can_value: bool,
     expect: Expect,
     ty: Option<Ty>,
+}
+
+/// Per-function constraints from `where` clauses and `where` blocks (equality constraints
+/// like `R == C` / `T == Qubit` and bounds on enclosing struct/enum parameters).
+#[derive(Clone, Debug, Default)]
+struct FnConstraints {
+    /// Enclosing type parameters additionally constrained to `: Copy` inside this function.
+    extra_copy: Vec<Ty>,
+    /// Enclosing type parameters with extra trait bounds: `(param, trait_id, args, fixed_assoc)`.
+    extra_bounds: Vec<(Ty, TraitId, Vec<Ty>, Vec<(Symbol, Ty)>)>,
+    /// Equality constraints `lhs == rhs` verified at every call site.
+    eqs: Vec<(Ty, Ty, Span)>,
+    /// Normalized equality substitution `(eq_from -> eq_to)` applied inside this function's
+    /// signature and body.
+    eq_from: Vec<Ty>,
+    eq_to: Vec<Ty>,
 }
 
 struct Checker<'a> {
@@ -777,6 +797,10 @@ struct Checker<'a> {
     item_traits: FxHashMap<ItemId, TraitId>,
     /// The traits each type parameter is bound by.
     param_bounds: FxHashMap<Ty, Vec<(TraitId, Vec<Ty>)>>,
+    /// Per-function `where` equality constraints and bounds on enclosing parameters.
+    fn_constraints: FxHashMap<FnId, FnConstraints>,
+    /// Enclosing type parameters treated as `Copy` while checking the current method body.
+    active_extra_copy: Vec<Ty>,
     /// The trait bounds inferred for each inferable parameter so far, each with where it is
     /// needed.
     inferred: FxHashMap<Ty, Vec<(TraitId, Span)>>,
@@ -1096,11 +1120,11 @@ impl<'a> Checker<'a> {
         }
         for (_, module, generics, params, typed, _) in trait_pending {
             self.module = module;
-            self.resolve_generic_bounds(generics, &params, typed);
+            self.resolve_generic_bounds(generics, &params, typed, false);
         }
         for (module, generics, params, typed) in struct_bounds {
             self.module = module;
-            self.resolve_generic_bounds(generics, &params, typed);
+            self.resolve_generic_bounds(generics, &params, typed, false);
         }
 
         self.t.fns = ast
@@ -1123,6 +1147,7 @@ impl<'a> Checker<'a> {
                 return_borrows: None,
                 adj_fn: None,
                 ctrl_fn: None,
+                extra_copy: Vec::new(),
             })
             .collect();
 
@@ -1675,7 +1700,15 @@ impl<'a> Checker<'a> {
     /// Makes the type and size parameters of `generics`, written in the current module.
     fn generic_params(&mut self, generics: Generics) -> Vec<(Symbol, Ty)> {
         let (params, typed, _) = self.declare_generic_params(generics, false);
-        self.resolve_generic_bounds(generics, &params, typed);
+        self.resolve_generic_bounds(generics, &params, typed, false);
+        params
+    }
+
+    /// Makes a function's own generic parameters and resolves trait bounds on those own
+    /// parameters; enclosing-parameter bounds and `==` constraints are resolved in `collect_fn`.
+    fn generic_params_fn(&mut self, generics: Generics) -> Vec<(Symbol, Ty)> {
+        let (params, typed, _) = self.declare_generic_params(generics, false);
+        self.resolve_generic_bounds(generics, &params, typed, true);
         params
     }
 
@@ -1714,7 +1747,9 @@ impl<'a> Checker<'a> {
                         self.error(span, "a size parameter is an `Int`: `const N: Int`");
                     }
                     for pred in ast.list(generics.wheres) {
-                        if pred.name == param.name {
+                        if pred.name == param.name
+                            && matches!(pred.kind, WherePredKind::Bounds(_))
+                        {
                             let message = format!(
                                 "`{}` is a size, which takes no bounds",
                                 self.name(pred.name)
@@ -1730,12 +1765,12 @@ impl<'a> Checker<'a> {
                         self.error(param.span, "defaults are only allowed on trait parameters");
                     }
                     let mut lists = vec![bounds];
-                    lists.extend(
-                        ast.list(generics.wheres)
-                            .iter()
-                            .filter(|pred| pred.name == param.name)
-                            .map(|pred| pred.bounds),
-                    );
+                    lists.extend(ast.list(generics.wheres).iter().filter_map(|pred| {
+                        match pred.kind {
+                            WherePredKind::Bounds(b) if pred.name == param.name => Some(b),
+                            _ => None,
+                        }
+                    }));
                     let copy = lists.iter().any(|&l| ast.list(l).iter().any(is_copy));
                     let ty = self.t.types.param(param.name, copy);
                     params.push((param.name, ty));
@@ -1754,6 +1789,7 @@ impl<'a> Checker<'a> {
         generics: Generics,
         params: &[(Symbol, Ty)],
         typed: Vec<(Ty, Vec<List<Bound>>)>,
+        allow_outer: bool,
     ) {
         let ast = self.ast;
         let is_copy = |bound: &Bound| {
@@ -1784,14 +1820,22 @@ impl<'a> Checker<'a> {
             }
         }
         self.type_params.truncate(outer);
-        for pred in ast.list(generics.wheres) {
-            if !ast
-                .list(generics.params)
-                .iter()
-                .any(|p| p.name == pred.name)
-            {
-                let message = format!("`{}` is not a type parameter here", self.name(pred.name));
-                self.error(pred.span, message);
+        if !allow_outer {
+            for pred in ast.list(generics.wheres) {
+                if !ast
+                    .list(generics.params)
+                    .iter()
+                    .any(|p| p.name == pred.name)
+                {
+                    let message =
+                        format!("`{}` is not a type parameter here", self.name(pred.name));
+                    self.error(pred.span, message);
+                } else if matches!(pred.kind, WherePredKind::Eq(_)) {
+                    self.error(
+                        pred.span,
+                        "equality constraints (`==`) are supported on functions, methods, and `where` blocks inside structs/enums",
+                    );
+                }
             }
         }
     }
@@ -2178,6 +2222,174 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolves `where` equality constraints (`P == RHS`) and bounds targeting enclosing
+    /// struct/enum parameters for a function or method.
+    fn resolve_fn_where_constraints(
+        &mut self,
+        wheres: List<WherePred>,
+        own_names: &[Symbol],
+    ) -> FnConstraints {
+        let mut out = FnConstraints::default();
+        let preds: Vec<WherePred> = self.ast.list(wheres).to_vec();
+        if preds.is_empty() {
+            return out;
+        }
+        let is_copy = |ast: &Ast, bound: &Bound| {
+            matches!(ast.list(bound.path), [n] if matches!(ast.name(*n), "Copy" | "Fn"))
+                && (ast.name(ast.list(bound.path)[0]) == "Fn" || bound.args.is_empty())
+        };
+        let is_exact_copy = |ast: &Ast, bound: &Bound| {
+            matches!(ast.list(bound.path), [n] if ast.name(*n) == "Copy") && bound.args.is_empty()
+        };
+
+        for pred in preds {
+            let found_param = self
+                .type_params
+                .iter()
+                .rev()
+                .find(|&&(n, _)| n == pred.name)
+                .map(|&(_, t)| t);
+            let Some(param_ty) = found_param else {
+                let kind_word = match pred.kind {
+                    WherePredKind::Bounds(_) => "type",
+                    WherePredKind::Eq(_) => "generic",
+                };
+                let message = format!(
+                    "`{}` is not a {kind_word} parameter here",
+                    self.name(pred.name)
+                );
+                self.error(pred.span, message);
+                continue;
+            };
+            match pred.kind {
+                WherePredKind::Bounds(bounds) => {
+                    // Own parameters' bounds were already resolved by `resolve_generic_bounds`.
+                    if own_names.contains(&pred.name) {
+                        continue;
+                    }
+                    if self.t.types.is_size(param_ty) {
+                        let message = format!(
+                            "`{}` is a size, which takes no bounds",
+                            self.name(pred.name)
+                        );
+                        self.error(pred.span, message);
+                        continue;
+                    }
+                    let bound_list: Vec<Bound> = self.ast.list(bounds).to_vec();
+                    for bound in &bound_list {
+                        if is_copy(self.ast, bound) && !out.extra_copy.contains(&param_ty) {
+                            out.extra_copy.push(param_ty);
+                        }
+                        if is_exact_copy(self.ast, bound) {
+                            continue;
+                        }
+                        let Some((trait_id, args)) = self.bound_trait(bound, param_ty) else {
+                            continue;
+                        };
+                        let fixed = self.bound_assoc(bound, trait_id);
+                        out.extra_bounds.push((param_ty, trait_id, args, fixed));
+                    }
+                }
+                WherePredKind::Eq(rhs_id) => {
+                    let rhs_ty = self.resolve_type_arg(rhs_id);
+                    if rhs_ty == Ty::ERROR {
+                        continue;
+                    }
+                    let lhs_is_size = self.t.types.is_size(param_ty);
+                    let rhs_is_size = self.t.types.is_size(rhs_ty);
+                    if lhs_is_size != rhs_is_size {
+                        let name = self.name(pred.name).to_string();
+                        let message = if lhs_is_size {
+                            format!(
+                                "`{name}` is a size parameter, so it cannot equal type {}",
+                                self.show(rhs_ty)
+                            )
+                        } else {
+                            format!(
+                                "`{name}` is a type parameter, so it cannot equal size {}",
+                                self.show(rhs_ty)
+                            )
+                        };
+                        self.error(pred.span, message);
+                        continue;
+                    }
+                    out.eqs.push((param_ty, rhs_ty, pred.span));
+                }
+            }
+        }
+
+        // Normalize `eqs` into an acyclic substitution `(eq_from -> eq_to)`.
+        for &(lhs, rhs, span) in &out.eqs {
+            let lhs_cur = self.t.types.subst(lhs, &out.eq_from, &out.eq_to);
+            let rhs_cur = self.t.types.subst(rhs, &out.eq_from, &out.eq_to);
+            if lhs_cur == rhs_cur || lhs_cur == Ty::ERROR || rhs_cur == Ty::ERROR {
+                continue;
+            }
+            let bind = if self.t.types.as_param(lhs_cur).is_some()
+                && !self.ty_mentions_param(rhs_cur, lhs_cur)
+            {
+                Some((lhs_cur, rhs_cur))
+            } else if self.t.types.as_param(rhs_cur).is_some()
+                && !self.ty_mentions_param(lhs_cur, rhs_cur)
+            {
+                Some((rhs_cur, lhs_cur))
+            } else {
+                None
+            };
+            if let Some((from, to)) = bind {
+                for existing in &mut out.eq_to {
+                    *existing = self.t.types.subst(*existing, &[from], &[to]);
+                }
+                out.eq_from.push(from);
+                out.eq_to.push(to);
+            } else {
+                let message = format!(
+                    "unsatisfiable equality constraint: {} cannot equal {}",
+                    self.show(lhs_cur),
+                    self.show(rhs_cur)
+                );
+                self.error(span, message);
+            }
+        }
+        out
+    }
+
+    /// Whether `ty` mentions type/size parameter `param`.
+    fn ty_mentions_param(&self, ty: Ty, param: Ty) -> bool {
+        if ty == param {
+            return true;
+        }
+        match self.t.types.kind(ty) {
+            TyKind::Tuple(elems) => elems.iter().any(|&t| self.ty_mentions_param(t, param)),
+            TyKind::Array(elem, _)
+            | TyKind::Distribution(elem)
+            | TyKind::Vec(elem)
+            | TyKind::Ref { inner: elem, .. } => self.ty_mentions_param(*elem, param),
+            TyKind::SizedArray(elem, len) => {
+                self.ty_mentions_param(*elem, param) || self.ty_mentions_param(*len, param)
+            }
+            TyKind::SizeSum { terms, .. } => {
+                terms.iter().any(|&(p, _)| self.ty_mentions_param(p, param))
+            }
+            TyKind::SizeOp { lhs, rhs, .. } => {
+                self.ty_mentions_param(*lhs, param) || self.ty_mentions_param(*rhs, param)
+            }
+            TyKind::Struct(id) => self.t.types.structs[id.index()]
+                .args
+                .iter()
+                .any(|&a| self.ty_mentions_param(a, param)),
+            TyKind::Assoc { base, args, .. } => {
+                self.ty_mentions_param(*base, param)
+                    || args.iter().any(|&a| self.ty_mentions_param(a, param))
+            }
+            TyKind::ExternCFn { params, ret } => {
+                params.iter().any(|&p| self.ty_mentions_param(p, param))
+                    || self.ty_mentions_param(*ret, param)
+            }
+            _ => false,
+        }
+    }
+
     /// Resolves `f`'s signature. A method of `owner` sees its struct's type parameters; a
     /// trait's or an `impl`'s function sees `prefix` first, and `Self` is `self_ty`.
     fn collect_fn(
@@ -2198,7 +2410,7 @@ impl<'a> Checker<'a> {
             .unwrap_or_default();
         scope.extend(prefix);
         self.type_params = scope;
-        let own = self.generic_params(decl.generics);
+        let own = self.generic_params_fn(decl.generics);
         // A function's own type parameters with no bounds written have them inferred, unless
         // the function is a trait's or an `impl`'s, or other packages can call it.
         let package = self.ast.module(self.module).package;
@@ -2218,7 +2430,17 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let own_names: Vec<Symbol> = own.iter().map(|&(n, _)| n).collect();
         self.type_params.extend(own);
+        let base_generics_len = self.type_params.len();
+        let mut generics: Vec<Ty> = self.type_params.iter().map(|&(_, t)| t).collect();
+
+        // Resolve `where` equality constraints (`R == C`, `T == Qubit`) and trait/`Copy` bounds
+        // on enclosing struct/enum parameters. Keep `sig` in terms of the original parameters so
+        // call-site type inference can still infer every parameter independently; the equality
+        // substitution is applied when checking the function body (`check_bodies`).
+        let constraints = self.resolve_fn_where_constraints(decl.generics.wheres, &own_names);
+
         let prev_impl = std::mem::replace(&mut self.allow_impl_trait, true);
         let params = self
             .ast
@@ -2227,6 +2449,10 @@ impl<'a> Checker<'a> {
             .map(|p| self.resolve_type(p.ty))
             .collect();
         self.allow_impl_trait = prev_impl;
+        // Include any synthesized `impl Trait` type parameters appended during param resolution.
+        for &(_, t) in &self.type_params[base_generics_len..] {
+            generics.push(t);
+        }
         self.return_borrows = Some(Vec::new());
         let ret = decl.ret.map_or(Ty::UNIT, |ty| self.resolve_type(ty));
         let raw_borrows = self.return_borrows.take().unwrap_or_default();
@@ -2238,9 +2464,15 @@ impl<'a> Checker<'a> {
                 "`self` is only allowed in methods inside a struct or enum",
             );
         }
-        let generics = self.type_params.iter().map(|&(_, t)| t).collect();
         self.type_params = outer;
         self.self_ty = outer_self;
+        let extra_copy = constraints.extra_copy.clone();
+        if !constraints.extra_copy.is_empty()
+            || !constraints.extra_bounds.is_empty()
+            || !constraints.eqs.is_empty()
+        {
+            self.fn_constraints.insert(f, constraints);
+        }
         // Generic code cannot see an `impl`'s body, so a trait's function is reversible only
         // if declared so.
         let in_trait = self.t.fn_traits.contains_key(&f);
@@ -2248,6 +2480,7 @@ impl<'a> Checker<'a> {
         info.owner = owner;
         info.generics = generics;
         info.self_ty = self_ty;
+        info.extra_copy = extra_copy;
         info.sig = Sig {
             receiver: decl.receiver.map(|r| r.kind),
             params,
@@ -3240,7 +3473,39 @@ impl<'a> Checker<'a> {
                 .owner
                 .map(|id| self.t.types.struct_ty(id))
                 .or(info.self_ty);
-            self.ret = info.sig.ret;
+            let active_constraints = self.fn_constraints.get(&f).cloned();
+            let mut added_bounds: Vec<(Ty, usize)> = Vec::new();
+            let mut added_assoc: Vec<(Ty, TraitId, Vec<Ty>, Symbol)> = Vec::new();
+            if let Some(ref c) = active_constraints {
+                if !c.eq_from.is_empty() {
+                    for (_, ty) in &mut self.type_params {
+                        *ty = self.t.types.subst(*ty, &c.eq_from, &c.eq_to);
+                    }
+                    if let Some(s) = self.self_ty {
+                        self.self_ty = Some(self.t.types.subst(s, &c.eq_from, &c.eq_to));
+                    }
+                }
+                self.active_extra_copy = c.extra_copy.clone();
+                for (p, trait_id, args, fixed) in &c.extra_bounds {
+                    let entry = self.param_bounds.entry(*p).or_default();
+                    let prev_len = entry.len();
+                    entry.push((*trait_id, args.clone()));
+                    added_bounds.push((*p, prev_len));
+                    for &(name, ty) in fixed {
+                        let key = (*p, *trait_id, args.clone(), name);
+                        if !self.param_assoc.contains_key(&key) {
+                            self.param_assoc.insert(key.clone(), ty);
+                            added_assoc.push(key);
+                        }
+                    }
+                }
+            }
+            self.ret = match &active_constraints {
+                Some(c) if !c.eq_from.is_empty() => {
+                    self.t.types.subst(info.sig.ret, &c.eq_from, &c.eq_to)
+                }
+                _ => info.sig.ret,
+            };
             self.scope.clear();
             self.loop_stack.clear();
             self.runs = 0;
@@ -3271,6 +3536,12 @@ impl<'a> Checker<'a> {
                     );
                     self.error(param.span, message);
                 }
+                let ty = match &active_constraints {
+                    Some(c) if !c.eq_from.is_empty() => {
+                        self.t.types.subst(ty, &c.eq_from, &c.eq_to)
+                    }
+                    _ => ty,
+                };
                 params.push(self.declare(param.name, ty, false, param.span));
             }
             self.t.fns[f.index()].params = params;
@@ -3294,6 +3565,16 @@ impl<'a> Checker<'a> {
                     self.error(span, message)
                         .with_label_mut(decl.name_span, "declared here");
                 }
+            }
+            // Restore any temporary method-scoped `where` bounds.
+            self.active_extra_copy.clear();
+            for (p, prev_len) in added_bounds.into_iter().rev() {
+                if let Some(list) = self.param_bounds.get_mut(&p) {
+                    list.truncate(prev_len);
+                }
+            }
+            for key in added_assoc {
+                self.param_assoc.remove(&key);
             }
         }
         self.self_ty = None;
@@ -4995,6 +5276,112 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks per-function `where` equality constraints (`R == C`, `T == Qubit`) and
+    /// enclosing-parameter bounds (`where T: Copy`, `where T: Trait`) at a call site of `f`.
+    fn check_fn_constraints(
+        &mut self,
+        f: FnId,
+        params: &[Ty],
+        args: &[Ty],
+        callee: &str,
+        span: Span,
+    ) {
+        let Some(c) = self.fn_constraints.get(&f).cloned() else {
+            return;
+        };
+        for &p in &c.extra_copy {
+            let arg = self.t.types.subst(p, params, args);
+            let pname = self
+                .t
+                .types
+                .as_param(p)
+                .map(|id| self.t.types.params[id.index()].name);
+            if !self.t.types.is_wildcard(arg)
+                && self.t.types.linearity_assuming(arg, &self.active_extra_copy) != Kind::Copyable
+                && pname.is_none_or(|n| !self.copy_inferred(arg, callee, n, span))
+            {
+                let label = pname.map_or_else(|| self.show(p), |n| self.name(n).to_string());
+                let message = format!(
+                    "`{callee}` needs `{label}: Copy`, but here `{label}` is {}",
+                    self.show(arg)
+                );
+                self.error(span, message);
+            }
+        }
+        for (p, trait_id, bound_args, fixed) in &c.extra_bounds {
+            let arg = self.t.types.subst(*p, params, args);
+            if self.t.types.is_wildcard(arg) {
+                continue;
+            }
+            let trait_args: Vec<Ty> = bound_args
+                .iter()
+                .map(|&t| self.t.types.subst(t, params, args))
+                .collect();
+            if !self.implements(arg, *trait_id, Some(&trait_args))
+                && !(trait_args.is_empty() && self.infer_bound(arg, *trait_id, span))
+            {
+                let trait_name = self.trait_text(*trait_id, &trait_args);
+                let label = self
+                    .t
+                    .types
+                    .as_param(*p)
+                    .map_or_else(|| self.show(*p), |id| self.name(self.t.types.params[id.index()].name).to_string());
+                let message = format!(
+                    "`{callee}` needs `{label}: {trait_name}`, but {} does not implement `{trait_name}`",
+                    self.show(arg)
+                );
+                self.error(span, message);
+                continue;
+            }
+            for &(name, want) in fixed {
+                let want = self.t.types.subst(want, params, args);
+                let copy = self.t.traits[trait_id.index()]
+                    .assoc
+                    .iter()
+                    .any(|&(n, c)| n == name && c);
+                let found = self.t.types.intern(TyKind::Assoc {
+                    base: arg,
+                    trait_index: trait_id.0,
+                    args: trait_args.clone().into(),
+                    name,
+                    copy,
+                });
+                let found = self.resolve_assoc(found);
+                if !self.t.types.is_wildcard(found)
+                    && !self.t.types.is_wildcard(want)
+                    && found != want
+                {
+                    let trait_name = self.trait_text(*trait_id, &trait_args);
+                    let message = format!(
+                        "`{callee}` needs `{trait_name}<{} = {}>`, but for {} it is {}",
+                        self.name(name),
+                        self.show(want),
+                        self.show(arg),
+                        self.show(found)
+                    );
+                    self.error(span, message);
+                }
+            }
+        }
+        for &(lhs, rhs, _) in &c.eqs {
+            let lhs_val = self.t.types.subst(lhs, params, args);
+            let rhs_val = self.t.types.subst(rhs, params, args);
+            if self.t.types.is_wildcard(lhs_val) || self.t.types.is_wildcard(rhs_val) {
+                continue;
+            }
+            if lhs_val != rhs_val {
+                let message = format!(
+                    "`{callee}` requires `{} == {}`, but here they are {} and {}",
+                    self.t.types.display(lhs, self.ast),
+                    self.t.types.display(rhs, self.ast),
+                    self.show(lhs_val),
+                    self.show(rhs_val)
+                );
+                self.error(span, message);
+            }
+        }
+    }
+
     /// Reports each type argument that does not meet its parameter's bound.
     fn check_bounds(&mut self, params: &[Ty], args: &[Ty], callee: &str, span: Span) {
         for (&p, &arg) in params.iter().zip(args) {
@@ -5004,7 +5391,7 @@ impl<'a> Checker<'a> {
             let def = self.t.types.params[id.index()];
             if def.copy
                 && !self.t.types.is_wildcard(arg)
-                && self.t.types.linearity(arg) != Kind::Copyable
+                && self.t.types.linearity_assuming(arg, &self.active_extra_copy) != Kind::Copyable
                 && !self.copy_inferred(arg, callee, def.name, span)
             {
                 let message = format!(
@@ -6088,6 +6475,7 @@ impl<'a> Checker<'a> {
         });
         let type_args = self.settle(&generics, found, "call", self.ast.expr(callee).span);
         self.check_bounds(&generics, &type_args, &name, span);
+        self.check_fn_constraints(f, &generics, &type_args, &name, span);
         let ret = self.t.types.subst(sig.ret, &generics, &type_args);
         let ret = self.resolve_assoc(ret);
         self.t.type_args.insert(id, type_args);
@@ -7071,6 +7459,7 @@ impl<'a> Checker<'a> {
         }
         let type_args = self.settle(&generics, found, "call", span);
         self.check_bounds(&generics, &type_args, &name, span);
+        self.check_fn_constraints(f, &generics, &type_args, &name, span);
         let ret = self.t.types.subst(sig.ret, &generics, &type_args);
         let ret = self.resolve_assoc(ret);
         self.record_call(id, f, type_args);

@@ -2339,6 +2339,7 @@ impl Owner<'_> {
     /// parameter goes into `needs`, with where the body first needs it.
     fn function_inferring(&mut self, f: FnId, body: BlockId, needs: &mut FxHashMap<Ty, Span>) {
         let typed = self.typed;
+        let base_copy = typed.fns[f.index()].extra_copy.clone();
         let own: Vec<Ty> = typed.fns[f.index()]
             .generics
             .iter()
@@ -2346,14 +2347,15 @@ impl Owner<'_> {
             .filter(|t| typed.inferable.get(t) == Some(&f))
             .collect();
         let start = self.diagnostics.len();
-        self.assume_copy.clear();
+        self.assume_copy = base_copy.clone();
         self.function(f, body);
         let errors = |d: &[Diagnostic]| d.iter().filter(|d| d.severity == Severity::Error).count();
         if own.is_empty() || errors(&self.diagnostics[start..]) == 0 {
+            self.assume_copy.clear();
             return;
         }
         let linear = self.diagnostics.split_off(start);
-        self.assume_copy = own.clone();
+        self.assume_copy = base_copy.iter().chain(&own).copied().collect();
         self.function(f, body);
         let copy = self.diagnostics.split_off(start);
         if errors(&copy) >= errors(&linear) {
@@ -2365,7 +2367,11 @@ impl Owner<'_> {
         // come back, and the first of them is where it is needed.
         let mut needed = own.clone();
         for &p in &own {
-            self.assume_copy = needed.iter().copied().filter(|&q| q != p).collect();
+            self.assume_copy = base_copy
+                .iter()
+                .copied()
+                .chain(needed.iter().copied().filter(|&q| q != p))
+                .collect();
             self.function(f, body);
             let without = self.diagnostics.split_off(start);
             if errors(&without) == errors(&copy) {
@@ -2384,7 +2390,7 @@ impl Owner<'_> {
         if needed == own {
             self.diagnostics.extend(copy);
         } else {
-            self.assume_copy = needed;
+            self.assume_copy = base_copy.iter().chain(&needed).copied().collect();
             self.function(f, body);
         }
         self.assume_copy.clear();

@@ -246,3 +246,80 @@ fn arithmetic_in_sizes() {
         ["cannot find the size `K`; declare it with `const K: Int`"]
     );
 }
+
+#[test]
+fn where_equality_constraints_and_where_blocks() {
+    let matrix = "struct Matrix<const R: Int, const C: Int> {\n\
+        data: [[Int; C]; R]\n\
+        where R == C {\n\
+            fn trace(ref self) -> Int {\n\
+                let mut s = 0\n\
+                for i in 0..R { s += self.data[i][i] }\n\
+                s\n\
+            }\n\
+        }\n\
+        fn det(ref self) -> Int where R == 2, C == 2 {\n\
+            self.data[0][0] * self.data[1][1] - self.data[0][1] * self.data[1][0]\n\
+        }\n\
+    }\n";
+
+    ok(&format!(
+        "{matrix}fn f(m: Matrix<2, 2>) -> Int {{ m.trace() + m.det() }}"
+    ));
+    ok(&format!(
+        "{matrix}fn f<const N: Int>(m: Matrix<N, N>) -> Int {{ m.trace() }}"
+    ));
+    assert_eq!(
+        errors(&format!("{matrix}fn f(m: Matrix<2, 3>) -> Int {{ m.trace() }}")),
+        ["`trace` requires `R == C`, but here they are `2` and `3`"]
+    );
+    assert_eq!(
+        errors(&format!("{matrix}fn f(m: Matrix<3, 3>) -> Int {{ m.det() }}")),
+        [
+            "`det` requires `R == 2`, but here they are `3` and `2`",
+            "`det` requires `C == 2`, but here they are `3` and `2`"
+        ]
+    );
+
+    let holder = "struct Holder<T> {\n\
+        v: T\n\
+        where T == Qubit {\n\
+            fn hadamard(mut self) { self.v.h() }\n\
+        }\n\
+        where T: Copy {\n\
+            fn get(ref self) -> T { self.v }\n\
+        }\n\
+    }\n";
+    ok(&format!(
+        "{holder}fn f() -> Int {{ let h = Holder {{ v: 5 }}\n h.get() }}\n\
+         fn g(h: mut Holder<Qubit>) {{ h.hadamard() }}"
+    ));
+    assert_eq!(
+        errors(&format!(
+            "{holder}fn f(h: mut Holder<Int>) {{ h.hadamard() }}"
+        )),
+        ["`hadamard` requires `T == Qubit`, but here they are `Int` and `Qubit`"]
+    );
+    assert_eq!(
+        errors(&format!("{holder}fn f(h: ref Holder<Qubit>) {{ let _ = h.get() }}")),
+        ["`get` needs `T: Copy`, but here `T` is `Qubit`"]
+    );
+
+    // Unsatisfiable constraints and kind mismatches are rejected on the declaration.
+    assert_eq!(
+        errors("fn f<const R: Int>() where R == 2, R == 3 {}"),
+        ["unsatisfiable equality constraint: `2` cannot equal `3`"]
+    );
+    assert_eq!(
+        errors("fn f<const R: Int>() where R == Qubit {}"),
+        ["`R` is a size parameter, so it cannot equal type `Qubit`"]
+    );
+    assert_eq!(
+        errors("fn f<T>() where T == 2 {}"),
+        ["`T` is a type parameter, so it cannot equal size `2`"]
+    );
+    assert_eq!(
+        errors("fn f<const R: Int>() where R: Copy {}"),
+        ["`R` is a size, which takes no bounds"]
+    );
+}

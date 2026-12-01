@@ -11,7 +11,7 @@ Read this once instead of guessing from Rust, Python, or Qiskit.
 | Implicit move | `mv x` | Every ownership move is written `mv` (`N001`) |
 | `&&`, `\|\|`, `!cond` | `and`, `or`, `not cond` | Bitwise ops are `&`, `\|`, `^`, `~`; `!` is only for `ctrl !a` |
 | `x as Float` | `Float(x)` | Lossy conversions are methods (`f.round()`, `f.floor()`) |
-| `impl S { fn f(&mut self) {} }` | Put methods inside `struct S { ... }` | `impl Trait for Type` is for traits only |
+| `impl S { fn f(&mut self) {} }` | Put methods inside `struct S { ... }` | `impl Trait for Type` is for traits only; use `where R == C { fn ... }` or `where T == Qubit` inside `struct`/`enum` for specialized methods |
 | `fn f<'a>(x: &'a T) -> &'a T` | `fn f(x: ref T) -> ref[x] T` | Place-based borrows; no lifetime parameters or HRTB |
 | `cx(a, b)`, `ccx(a, b, c)`, `cz(a, b)` | `ctrl a { b.x() }`, `ctrl a, b { c.x() }`, `ctrl a { b.z() }` | Negative control: `ctrl !a { b.x() }` |
 | `println!("x = {}", x)` | `print("x = {x}")` | No `!` macros; `{expr:spec}` string interpolation |

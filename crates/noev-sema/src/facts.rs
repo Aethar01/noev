@@ -197,7 +197,7 @@ pub fn linear(ast: &Ast, typed: &Typed, id: ExprId) -> Option<Linear> {
             Res::Local(local) if typed.local(local).ty == Ty::INT => {
                 Some(Linear::var(Var::Local(local)))
             }
-            Res::Size(size) => Some(Linear::var(Var::Size(size))),
+            Res::Size(size) => size_form(&typed.types, size),
             Res::Const(item) => typed
                 .consts
                 .get(&item)
