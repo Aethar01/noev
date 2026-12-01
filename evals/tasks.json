@@ -1,0 +1,142 @@
+[
+  {
+    "id": "bell_pair",
+    "category": "basics",
+    "prompt": "Write `fn bell_pair() -> (Bit, Bit)` that prepares |Φ+⟩ = (|00⟩ + |11⟩)/√2 and measures both qubits.",
+    "reference_solution": "fn bell_pair() -> (Bit, Bit) {\n    let a = |+>\n    let b = |0>\n    ctrl a { b.x() }\n    (mv a.measure(), mv b.measure())\n}",
+    "test_harness": "test fn check_bell_pair() {\n    let d = sample 200 { bell_pair() }\n    assert d.shots() == 200\n    assert d.count((0, 1)) == 0\n    assert d.count((1, 0)) == 0\n    assert d.count((0, 0)) > 50\n    assert d.count((1, 1)) > 50\n}"
+  },
+  {
+    "id": "ghz_state",
+    "category": "generics",
+    "prompt": "Write `rev fn ghz<const N: Int>(r: mut [Qubit; N])` that turns |0...0⟩ into the N-qubit GHZ state (|0...0⟩ + |1...1⟩)/√2 for N >= 1.",
+    "reference_solution": "rev fn ghz<const N: Int>(r: mut [Qubit; N]) {\n    if N >= 1 {\n        r[0].h()\n        for i in 1..N {\n            ctrl r[0] { r[i].x() }\n        }\n    }\n}",
+    "test_harness": "test fn check_ghz() {\n    let d = sample 200 {\n        let r = |000>\n        ghz(r)\n        mv r.measure()\n    }\n    assert d.count([0, 0, 0]) + d.count([1, 1, 1]) == 200\n    assert d.count([0, 0, 0]) > 50\n    assert d.count([1, 1, 1]) > 50\n}"
+  },
+  {
+    "id": "teleport",
+    "category": "control",
+    "prompt": "Write `fn teleport(msg: Qubit) -> Qubit` that teleports `msg` onto a fresh qubit using a Bell pair and classical corrections.",
+    "reference_solution": "fn teleport(msg: Qubit) -> Qubit {\n    let alice = |+>\n    let bob = |0>\n    ctrl alice { bob.x() }\n    ctrl msg { alice.x() }\n    msg.h()\n    let m1 = mv msg.measure()\n    let m2 = mv alice.measure()\n    if m2 == 1 { bob.x() }\n    if m1 == 1 { bob.z() }\n    mv bob\n}",
+    "test_harness": "use std::debug::amplitudes\nuse std::testing::assert_state_close\n\ntest fn check_teleport() {\n    let q = |0>\n    q.ry(0.73)\n    q.rz(1.15)\n    let expected = amplitudes(q)\n    let out = teleport(mv q)\n    assert_state_close(amplitudes(out), expected, 1e-9)\n    mv out.discard()\n}"
+  },
+  {
+    "id": "hybrid_struct",
+    "category": "hybrid",
+    "prompt": "Define `struct Rotator { angle: Float, q: Qubit }` with methods `fn step(mut self) -> mut Self` (applies `ry(self.angle)`) and `fn finish(mv self) -> Bit` (measures `self.q`).",
+    "reference_solution": "struct Rotator {\n    angle: Float\n    q: Qubit\n\n    fn step(mut self) -> mut Self {\n        self.q.ry(self.angle)\n        mut self\n    }\n\n    fn finish(mv self) -> Bit {\n        mv self.q.measure()\n    }\n}",
+    "test_harness": "test fn check_hybrid_struct() {\n    let mut r = Rotator { angle: Float::PI / 2.0, q: |0> }\n    r.step().step()\n    assert mv r.finish() == 1\n}"
+  },
+  {
+    "id": "with_do_toffoli",
+    "category": "uncompute",
+    "prompt": "Write `rev fn cc_z_ancilla(a: ref Qubit, b: ref Qubit, target: mut Qubit)` that uses a `with`/`do` scratch qubit to apply a controlled-controlled-Z on `target`.",
+    "reference_solution": "rev fn cc_z_ancilla(a: ref Qubit, b: ref Qubit, target: mut Qubit) {\n    with {\n        let scratch = |0>\n        ctrl a, b { scratch.x() }\n    } do {\n        ctrl scratch { target.z() }\n    }\n}",
+    "test_harness": "test fn check_with_do_toffoli() {\n    let a = |1>\n    let b = |1>\n    let t = |+>\n    cc_z_ancilla(a, b, t)\n    assert <-| mv t\n    mv a.discard()\n    mv b.discard()\n}"
+  },
+  {
+    "id": "neg_ctrl",
+    "category": "control",
+    "prompt": "Write `rev fn flip_when_zero(c: ref Qubit, t: mut Qubit)` that flips `t` iff `c` is in |0⟩ using negative control `ctrl !c`.",
+    "reference_solution": "rev fn flip_when_zero(c: ref Qubit, t: mut Qubit) {\n    ctrl !c { t.x() }\n}",
+    "test_harness": "test fn check_neg_ctrl() {\n    let c0 = |0>\n    let t0 = |0>\n    flip_when_zero(c0, t0)\n    assert mv t0.measure() == 1\n    mv c0.discard()\n\n    let c1 = |1>\n    let t1 = |0>\n    flip_when_zero(c1, t1)\n    assert mv t1.measure() == 0\n    mv c1.discard()\n}"
+  },
+  {
+    "id": "qft_roundtrip",
+    "category": "reversibility",
+    "prompt": "Write `rev fn qft_and_back<const N: Int>(r: mut [Qubit; N])` using `std::quantum::qft` followed by `adj qft`.",
+    "reference_solution": "use std::quantum::qft\n\nrev fn qft_and_back<const N: Int>(r: mut [Qubit; N]) {\n    qft(r)\n    adj qft(r)\n}",
+    "test_harness": "use std::debug::amplitudes\nuse std::testing::assert_state_close\n\ntest fn check_qft_roundtrip() {\n    let r = |01+>\n    let before = amplitudes(r)\n    qft_and_back(r)\n    assert_state_close(amplitudes(r), before, 1e-9)\n    let _ = mv r.measure()\n}"
+  },
+  {
+    "id": "grover_2q",
+    "category": "algorithms",
+    "prompt": "Implement `struct Mark11 {}` implementing `std::quantum::Oracle<2>` marking |11⟩, and `fn find_11() -> [Bit; 2]` calling `std::quantum::grover_search` with 1 iteration.",
+    "reference_solution": "use std::quantum::{Oracle, grover_search, phase_oracle}\n\nstruct Mark11 {}\n\nimpl Oracle<2> for Mark11 {\n    rev fn apply(ref self, r: mut [Qubit; 2]) {\n        phase_oracle(r, [1, 1])\n    }\n}\n\nfn find_11() -> [Bit; 2] {\n    let o = Mark11 {}\n    grover_search::<2, Mark11>(o, 1)\n}",
+    "test_harness": "test fn check_grover_2q() {\n    assert find_11() == [1, 1]\n}"
+  },
+  {
+    "id": "vqe_energy",
+    "category": "variational",
+    "prompt": "Write `fn zz_energy(theta: Float) -> Float` computing `<ansatz(theta)| Z(0) * Z(1) |ansatz(theta)>` where `ansatz(theta)` starts in |00⟩ and applies `ry(theta)` to qubit 0.",
+    "reference_solution": "fn ansatz(theta: Float) -> [Qubit; 2] {\n    let r = |00>\n    r[0].ry(theta)\n    mv r\n}\n\nfn zz_energy(theta: Float) -> Float {\n    let h = Z(0) * Z(1)\n    <ansatz(theta)| h |ansatz(theta)>\n}",
+    "test_harness": "use std::testing::assert_approx\n\ntest fn check_vqe_energy() {\n    assert_approx(zz_energy(0.0), 1.0, 1e-9)\n    assert_approx(zz_energy(Float::PI), -1.0, 1e-9)\n    assert_approx(zz_energy(Float::PI / 2.0), 0.0, 1e-9)\n}"
+  },
+  {
+    "id": "basis_measure",
+    "category": "measurement",
+    "prompt": "Write `fn is_plus(q: Qubit) -> Bool` using `measure_in(Basis::X)` returning `true` for |+⟩ and `false` for |-⟩.",
+    "reference_solution": "fn is_plus(q: Qubit) -> Bool {\n    mv q.measure_in(Basis::X) == 0\n}",
+    "test_harness": "test fn check_basis_measure() {\n    assert is_plus(|+>)\n    assert not is_plus(|->)\n}"
+  },
+  {
+    "id": "measure_reset_loop",
+    "category": "measurement",
+    "prompt": "Write `fn count_ones(n: Int) -> Int` that reuses a single qubit `n` times with `q.x()` and `q.measure_reset()`, then discards it.",
+    "reference_solution": "fn count_ones(n: Int) -> Int {\n    let q = |0>\n    let mut total = 0\n    for _ in 0..n {\n        q.x()\n        if q.measure_reset() == 1 {\n            total += 1\n        }\n    }\n    mv q.discard()\n    total\n}",
+    "test_harness": "test fn check_measure_reset_loop() {\n    assert count_ones(5) == 5\n}"
+  },
+  {
+    "id": "split_concat",
+    "category": "arrays",
+    "prompt": "Write `fn flip_second_half(r: [Qubit; 4]) -> [Bit; 4]` that splits `r` into two `[Qubit; 2]` halves with `split::<2>`, flips both qubits in the second half, rejoins with `concat`, and measures.",
+    "reference_solution": "fn flip_second_half(r: [Qubit; 4]) -> [Bit; 4] {\n    let (lo, hi) = split::<2>(mv r)\n    hi[0].x()\n    hi[1].x()\n    let all = concat(mv lo, mv hi)\n    mv all.measure()\n}",
+    "test_harness": "test fn check_split_concat() {\n    assert flip_second_half(|0000>) == [0, 0, 1, 1]\n}"
+  },
+  {
+    "id": "enum_linear",
+    "category": "ownership",
+    "prompt": "Write `fn measure_or_zero(opt: Option<Qubit>) -> Bit` using `match mv opt`.",
+    "reference_solution": "fn measure_or_zero(opt: Option<Qubit>) -> Bit {\n    match mv opt {\n        Some(q) => mv q.measure(),\n        None => 0,\n    }\n}",
+    "test_harness": "test fn check_enum_linear() {\n    assert measure_or_zero(Some(|1>)) == 1\n    assert measure_or_zero(None) == 0\n}"
+  },
+  {
+    "id": "error_propagation",
+    "category": "classical",
+    "prompt": "Write `fn safe_div(a: Int, b: Int) -> Result<Int, String>` (error on `b == 0`) and `fn div_plus_one(a: Int, b: Int) -> Result<Int, String>` using `?`.",
+    "reference_solution": "fn safe_div(a: Int, b: Int) -> Result<Int, String> {\n    if b == 0 {\n        return Err(\"division by zero\")\n    }\n    Ok(a / b)\n}\n\nfn div_plus_one(a: Int, b: Int) -> Result<Int, String> {\n    let q = safe_div(a, b)?\n    Ok(q + 1)\n}",
+    "test_harness": "test fn check_error_propagation() {\n    assert div_plus_one(10, 2) == Ok(6)\n    assert div_plus_one(10, 0) == Err(\"division by zero\")\n}"
+  },
+  {
+    "id": "complex_overlap",
+    "category": "amplitudes",
+    "prompt": "Write `fn plus_i_overlap() -> Complex` computing `<(+i)| S |+>` (prepare |+⟩ and apply S, then overlap with |+i⟩).",
+    "reference_solution": "fn prep_s_plus() -> Qubit {\n    let q = |+>\n    q.s()\n    mv q\n}\n\nfn prep_plus_i() -> Qubit {\n    |(+i)>\n}\n\nfn plus_i_overlap() -> Complex {\n    <prep_plus_i()|prep_s_plus()>\n}",
+    "test_harness": "use std::testing::assert_approx\n\ntest fn check_complex_overlap() {\n    assert_approx(plus_i_overlap().abs(), 1.0, 1e-9)\n}"
+  },
+  {
+    "id": "matrix_gate",
+    "category": "gates",
+    "prompt": "Write `rev fn apply_x_matrix(q: mut Qubit)` applying the Pauli-X unitary matrix via `q.unitary(m)`.",
+    "reference_solution": "rev fn apply_x_matrix(q: mut Qubit) {\n    let m = [\n        [0.0 + 0.0i, 1.0 + 0.0i],\n        [1.0 + 0.0i, 0.0 + 0.0i],\n    ]\n    q.unitary(m)\n}",
+    "test_harness": "test fn check_matrix_gate() {\n    let q = |0>\n    apply_x_matrix(q)\n    assert mv q.measure() == 1\n}"
+  },
+  {
+    "id": "circuit_fn_check",
+    "category": "circuits",
+    "prompt": "Write `circuit fn parity_circuit(b0: Bit, b1: Bit) -> Bit` that encodes `b0` and `b1` into two qubits, computes their XOR onto a third qubit via `ctrl`, discards the inputs, and measures the parity.",
+    "reference_solution": "circuit fn parity_circuit(b0: Bit, b1: Bit) -> Bit {\n    let a = |{b0}>\n    let b = |{b1}>\n    let out = |0>\n    ctrl a { out.x() }\n    ctrl b { out.x() }\n    mv a.discard()\n    mv b.discard()\n    mv out.measure()\n}",
+    "test_harness": "test fn check_circuit_fn() {\n    assert parity_circuit(0, 0) == 0\n    assert parity_circuit(1, 0) == 1\n    assert parity_circuit(0, 1) == 1\n    assert parity_circuit(1, 1) == 0\n}"
+  },
+  {
+    "id": "place_borrow",
+    "category": "borrowing",
+    "prompt": "Write `fn choose_ref(a: ref Qubit, b: ref Qubit, first: Bool) -> ref[a, b] Qubit` returning `a` if `first` else `b`.",
+    "reference_solution": "fn choose_ref(a: ref Qubit, b: ref Qubit, first: Bool) -> ref[a, b] Qubit {\n    if first { a } else { b }\n}",
+    "test_harness": "test fn check_place_borrow() {\n    let a = |1>\n    let b = |0>\n    let t = |0>\n    let c = choose_ref(a, b, true)\n    ctrl c { t.x() }\n    assert mv t.measure() == 1\n    mv a.discard()\n    mv b.discard()\n}"
+  },
+  {
+    "id": "rust_to_noev_fix",
+    "category": "translation",
+    "prompt": "Write `fn both_one(a: Bool, b: Bool) -> Bool` returning logical AND of `a` and `not b`, and `fn flip_if(flag: Bool, q: mut Qubit)` that applies X when `flag` is true (using Noev syntax, not Rust `&mut`/`&&`/`!`).",
+    "reference_solution": "fn both_one(a: Bool, b: Bool) -> Bool {\n    a and not b\n}\n\nfn flip_if(flag: Bool, q: mut Qubit) {\n    if flag {\n        q.x()\n    }\n}",
+    "test_harness": "test fn check_rust_to_noev() {\n    assert both_one(true, false)\n    assert not both_one(true, true)\n    let q = |0>\n    flip_if(both_one(true, false), q)\n    assert mv q.measure() == 1\n}"
+  },
+  {
+    "id": "qint_addition",
+    "category": "stdlib",
+    "prompt": "Write `fn q_add(a: Int, b: Int) -> Int` using `std::quantum::QInt<4>` to compute `(a + b) mod 16` via `QInt::from_int`, `add_const`, and `measure`.",
+    "reference_solution": "use std::quantum::QInt\n\nfn q_add(a: Int, b: Int) -> Int {\n    let mut x = QInt::<4>::from_int(a)\n    x.add_const(b)\n    mv x.measure()\n}",
+    "test_harness": "test fn check_qint_addition() {\n    assert q_add(3, 5) == 8\n    assert q_add(12, 7) == 3\n}"
+  }
+]

@@ -1,0 +1,55 @@
+// Standard testing helpers (`std::testing`, `spec/std.md` §8, `spec/testing.md` §5).
+
+use std::debug::amplitudes
+use std::testing::{assert_approx, assert_complex_approx, assert_state_close, assert_unitary_close}
+
+test fn float_and_complex_approx() {
+    assert_approx(1.0 + 1e-10, 1.0, 1e-9)
+    assert_complex_approx(1.0 + 2.0i, Complex(1.0 + 1e-10) + Complex(2.0 - 1e-10) * 1.0i, 1e-8)
+}
+
+test(fail = "assert_approx failed") fn float_approx_rejects_large_diff() {
+    assert_approx(1.0, 1.5, 0.1)
+}
+
+test fn state_close_up_to_global_phase() {
+    let r = |+0>
+    ctrl r[0] { r[1].x() }
+    let inv = 1.0 / (2.0).sqrt()
+    // Same Bell state multiplied by global phase i = e^(i*pi/2).
+    let expected = [Complex(inv) * 1.0i, 0.0i, 0.0i, Complex(inv) * 1.0i]
+    assert_state_close(amplitudes(r), expected, 1e-9)
+    let _ = mv r.measure()
+}
+
+test(fail = "assert_state_close failed") fn state_close_rejects_different_state() {
+    let r = |0>
+    let expected = [0.0 + 0.0i, 1.0 + 0.0i]
+    assert_state_close(amplitudes(r), expected, 1e-9)
+    mv r.discard()
+}
+
+test fn unitary_close_up_to_global_phase() {
+    let actual = [
+        [0.0 + 0.0i, 1.0 + 0.0i],
+        [1.0 + 0.0i, 0.0 + 0.0i],
+    ]
+    // Global phase -1 applied to Pauli-X.
+    let expected = [
+        [0.0 + 0.0i, -1.0 + 0.0i],
+        [-1.0 + 0.0i, 0.0 + 0.0i],
+    ]
+    assert_unitary_close(actual, expected, 1e-9)
+}
+
+test(fail = "assert_unitary_close failed") fn unitary_close_rejects_mismatch() {
+    let x = [
+        [0.0 + 0.0i, 1.0 + 0.0i],
+        [1.0 + 0.0i, 0.0 + 0.0i],
+    ]
+    let z = [
+        [1.0 + 0.0i, 0.0 + 0.0i],
+        [0.0 + 0.0i, -1.0 + 0.0i],
+    ]
+    assert_unitary_close(x, z, 1e-9)
+}

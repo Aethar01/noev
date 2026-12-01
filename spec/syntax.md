@@ -1,0 +1,193 @@
+# Noev Syntax & Reference
+
+A concise, self-contained reference for writing and verifying Noev (0.7) programs.
+Read this once instead of guessing from Rust, Python, or Qiskit.
+
+## 1. Key Differences from Rust and Qiskit
+
+| If you are used to… | Write in Noev | Notes |
+| --- | --- | --- |
+| `&x`, `&mut x`, `&T`, `&mut T` | `ref x`, `mut x`, `ref T`, `mut T` | References auto-deref; there is no `*` |
+| Implicit move | `mv x` | Every ownership move is written `mv` (`N001`) |
+| `&&`, `\|\|`, `!cond` | `and`, `or`, `not cond` | Bitwise ops are `&`, `\|`, `^`, `~`; `!` is only for `ctrl !a` |
+| `x as Float` | `Float(x)` | Lossy conversions are methods (`f.round()`, `f.floor()`) |
+| `impl S { fn f(&mut self) {} }` | Put methods inside `struct S { ... }` | `impl Trait for Type` is for traits only |
+| `fn f<'a>(x: &'a T) -> &'a T` | `fn f(x: ref T) -> ref[x] T` | Place-based borrows; no lifetime parameters or HRTB |
+| `cx(a, b)`, `ccx(a, b, c)`, `cz(a, b)` | `ctrl a { b.x() }`, `ctrl a, b { c.x() }`, `ctrl a { b.z() }` | Negative control: `ctrl !a { b.x() }` |
+| `println!("x = {}", x)` | `print("x = {x}")` | No `!` macros; `{expr:spec}` string interpolation |
+| `;` at end of every line | Optional | Newlines terminate statements |
+
+## 2. Types, Linearity, and Literals
+
+| Kind | Types | Copy? | Silent drop? |
+| --- | --- | --- | --- |
+| Copyable | `Int`, `Float`/`f64`, `f32`, `i8`..`i64`, `u8`..`u64`, `Complex`/`c64`, `c32`, `Bool`, `Bit`, `String`, `()`, `ref T`, `[Copy; N]` | yes | yes |
+| Affine | `mut T`, `Vec<T>`, `Map<K, V>`, `Set<T>`, `IoStream`, `Stdin`, `TcpStream`, `TcpListener` | no | yes |
+| Linear | `Qubit`, and any struct/enum/tuple/array containing one | no | **no** (`N003`) |
+
+- **Pure quantum** types contain qubits and no classical data (`Qubit`, `[Qubit; N]`, pure quantum structs/tuples).
+- **`let` vs `let mut`**: controls *classical* mutability. Qubits can always be acted on by gates (`let q = |0>; q.h()`).
+- **Implicit lending**: `ref` can always be omitted; `mut` can be omitted for pure quantum values (`h(q)` or `q.h()`), while classical mutations must write `mut` (`bump(mut n)`, `N016`). Both method (`q.h()`) and free-function (`h(q)` / `h(mut q)`) forms are valid.
+- **Quantum literals & operations**:
+  - Kets (allocate qubits): `|0>`, `|1>`, `|+>`, `|->`, `|(+i)>`, `|(-i)>`, multi-qubit `|01+>`, computed `|0{b}>`, arrays `[|0>; N]`
+  - Bras (measurement test → `Bool`, consumes via `mv`): `<1| mv q`, `<+| mv q`, `<bell()| mv pair`
+  - Expectations & amplitudes: `<prep()| obs |prep()> -> Float`, `<phi()|psi()> -> Complex`, `<phi()| obs |psi()> -> Complex` (optional `within eps`)
+  - Complex literals: `1.0 + 2.0i`, `Complex::polar(r, theta)`
+  - Const-size array ops: `split::<K>(mv r) -> ([T; K], [T; N - K])`, `concat(mv a, mv b) -> [T; N + M]`
+
+## 3. Core Intrinsics & Gates (In Prelude)
+
+- **Single-qubit gates** (method `q.g()` returning `mut Qubit` for chaining, or free `g(q)`):
+  `x`, `y`, `z`, `h`, `s`, `t`, `rx(theta)`, `ry(theta)`, `rz(theta)`, `p(theta)`
+- **Two-qubit / matrix gates**: `swap(a, b)`, `q.unitary(m)` / `r.unitary(m)`
+- **Measurement & lifetime**:
+  - `mv q.measure() -> Bit` (or `[Qubit; N]` → `[Bit; N]`) — consumes in Z basis
+  - `mv q.measure_in(Basis::X) -> Bit` (`Basis::{X, Y, Z}`) — consumes in Pauli basis
+  - `q.measure_reset() -> Bit` — measures and resets to `|0>` without consuming
+  - `q.reset()` — resets to `|0>` (irreversible)
+  - `mv q.discard()` — resets and releases (safe, irreversible)
+  - `unsafe { mv q.release() }` — releases assuming `|0>` (checked on simulator)
+- **Control & reversibility**:
+  - `ctrl a, !b { target.x() }` — positive (`a`) and negative (`!b`) quantum controls
+  - `rev fn f(...)` — promises reversibility (also inferred within a package)
+  - `adj f(q)` / `adj q.s()` / `adj { ... }` — inverse (adjoint) of reversible operations
+  - `with { let a = |0>; ... } do { ... }` — compute, use, and automatically uncompute + release `a`
+- **Observables**: `I()`, `X(i)`, `Y(i)`, `Z(i)` combined with `+`, `-`, `*`, scalar `Float * obs`
+- **Sampling**: `sample n { ... } -> Distribution<T>` (methods: `.shots()`, `.count(v)`, `.prob(v)`, `.len()`, `.outcomes()`, `.combine(other)`)
+- **Output & assertions**: `print(...)`, `eprint(...)`, `assert cond`, `assert cond, "msg {val}"`
+- **Built-in enums & constants**: `Option<T>::{Some(T), None}`, `Result<T, E>::{Ok(T), Err(E)}`, `?` operator, `Float::{PI, TAU, E}`
+
+## 4. Standard Library Modules (`use std::...`)
+
+- `std::quantum`: `Oracle<N>`, `Ansatz<N, P>`, `Hamiltonian`, `prepare_ansatz`, `vqe_energy`, `uniform`, `qft`, `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `QInt<N>`
+- `std::testing`: `assert_approx(a, b, eps)`, `assert_complex_approx(a, b, eps)`, `assert_state_close(actual, expected, eps)`, `assert_unitary_close(actual, expected, eps)`
+- `std::debug`: `amplitudes(r) -> [Complex; 2^N]` (simulator-only statevector inspection)
+- `std::observables`: `P(i, bit)`, `PX(i, bit)`
+- `std::fourier`: `fft(x)`, `ifft(x)`
+- `std::state`: `State::{Zero, One, Plus, Minus, PlusI, MinusI}`
+- `std::collections`: `Map<K, V>`, `Set<T>` (`Vec<T>` is in prelude)
+- `std::iter`: `Iterator`, `std::convert::From`, `std::ops::*`, `std::cmp::{Eq, Ord}`
+- `std::io`, `std::env`, `std::fs`, `std::net`, `std::backend`
+
+## 5. Ownership Error Quick-Fix Table (`N001`–`N024`)
+
+Run `noev explain N001` for full details and examples on any code.
+
+| Code | Cause | Typical Fix |
+| --- | --- | --- |
+| `N001` | Move without `mv` | Prefix with `mv`: `mv q.measure()`, `consume(mv q)` |
+| `N002` | Use after move | Lend with `ref`/`mut` earlier, or move later |
+| `N003` | Linear value not consumed | `mv q.measure()`, `mv q.discard()`, return `mv q`, or uncompute in `with`/`do` |
+| `N004` | `mv` where reference expected | Remove `mv` |
+| `N005` | Conflicting lends (incl. `ctrl` overlap) | Use distinct qubits/fields, or end the first lend before starting the next |
+| `N006` | Move while lent | Stop using the reference before `mv` |
+| `N007` | Move out of a reference | Take owned `T` instead of `ref`/`mut T`, or break a gate chain before `mv q.measure()` |
+| `N008` | Reference outlives its value | Return owned value or narrow the reference's scope |
+| `N009` | Moved in only some branches | Consume in every branch (or none) |
+| `N010` | Moved inside a loop | Move outside the loop, or bind fresh qubits inside |
+| `N011` | Partially moved value used as a whole | Move/use remaining fields individually |
+| `N012` | Moving array element with dynamic index | Move the whole array or `split` with a const index |
+| `N013` | Irreversible op in `rev`/`ctrl`/`adj`/`with` | Remove `measure`/`reset`/`discard`/`print`/`sample`/I/O from reversible code |
+| `N014` | `adj` on non-reversible target | Make the callee reversible (`rev fn`) or remove irreversible ops |
+| `N015` | Classical mutation without `let mut` | Declare the binding `let mut x = ...` |
+| `N016` | Classical mutable lend without `mut` | Write `f(mut x)` at the call site |
+| `N017` | Array indices not proven distinct | Add `assert i != j` or use loop bounds proving `i < j` |
+| `N018` | Qubit index not proven in range | Add `assert i >= 0 and i < N` or loop `for i in 0..N` |
+| `N019` | Unsafe op outside `unsafe` | Wrap `release`, `extern "C"`, or `qasm(...)` in `unsafe { ... }` |
+| `N020` | `sample` captures outer qubits/mutables | Create qubits inside `sample` and capture only copyable values |
+| `N021` | `circuit fn` uses classical feedback not representable as a circuit | Remove non-circuit control/inspection or drop `circuit` |
+| `N022` | Repeated run (`sample`) calls `print`/`eprint` | Return values from `sample` and print outside |
+| `N023` | Bra preparation is not reversible | Use a reversible preparation function |
+| `N024` | Const size subtraction not proven `>= 0` | Constrain const size arguments so `N - K >= 0` |
+
+## 6. Idiomatic Patterns
+
+### Bell Pair & Sampling
+```noev
+fn bell_pair() -> (Bit, Bit) {
+    let a = |+>
+    let b = |0>
+    ctrl a { b.x() }
+    (mv a.measure(), mv b.measure())
+}
+
+fn main() {
+    let dist = sample 1000 { bell_pair() }
+    print("p(00) = {dist.prob((0, 0)):.3}, p(11) = {dist.prob((1, 1)):.3}")
+}
+```
+
+### Hybrid Struct (Methods Inside `struct`)
+```noev
+struct AnsatzState {
+    angle: Float
+    q: Qubit
+
+    fn step(mut self) -> mut Self {
+        self.q.ry(self.angle)
+        mut self
+    }
+
+    fn finish(mv self) -> Bit {
+        mv self.q.measure()
+    }
+}
+```
+
+### Compute / Use / Uncompute (`with` / `do`)
+```noev
+rev fn toffoli_phase(a: ref Qubit, b: ref Qubit, target: mut Qubit) {
+    with {
+        let scratch = |0>
+        ctrl a, b { scratch.x() }
+    } do {
+        ctrl scratch { target.z() }
+    }
+}
+```
+
+### Variational Expectation Value
+```noev
+fn ansatz(theta: Float) -> [Qubit; 2] {
+    let r = |00>
+    r[0].ry(theta)
+    ctrl r[0] { r[1].x() }
+    mv r
+}
+
+fn energy(theta: Float) -> Float {
+    let h = 0.5 * Z(0) * Z(1) + 0.5 * X(0) * X(1)
+    <ansatz(theta)| h |ansatz(theta)>
+}
+```
+
+### Testing with Exact State Verification
+```noev
+use std::debug::amplitudes
+use std::testing::{assert_approx, assert_state_close}
+
+test fn bell_state_exact() {
+    let r = |+0>
+    ctrl r[0] { r[1].x() }
+    let inv_sqrt2 = 1.0 / (2.0).sqrt()
+    let expected = [Complex(inv_sqrt2), 0.0i, 0.0i, Complex(inv_sqrt2)]
+    assert_state_close(amplitudes(r), expected, 1e-9)
+    let _ = mv r.measure()
+}
+```
+
+## 7. CLI Workflow for Tooling and Agents
+
+```bash
+noev check --message-format=json file.nv   # structured diagnostics + machine-applicable edits
+noev check --fix file.nv                   # auto-apply unambiguous fixes (mv, mut, imports, ...)
+noev check - < file.nv                     # check from stdin
+noev run -e 'print(1 + 2)'                 # run inline snippet (auto-wraps in main)
+noev test --message-format=json --seed 42  # deterministic JSON test results
+noev test --doc file.nv                    # run ```noev examples inside /// doc comments
+noev build --emit=plan --message-format=json file.nv  # JSON circuit vs shot-by-shot analysis
+noev expand file.nv                        # show inferred rev, ref, and mut
+noev explain N005                          # rule + wrong/fixed example for any error or topic
+noev guide                                 # print this reference
+noev mcp                                   # stdio MCP server exposing compiler & test tools
+```

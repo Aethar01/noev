@@ -11,7 +11,36 @@ pub enum Severity {
     Warning,
 }
 
-/// A message about a span of source code, with optional extra labels and help.
+/// How safe a [`Suggestion`] is to apply automatically (e.g. via `noev check --fix`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applicability {
+    /// Safe to apply automatically without changing the programmer's intent.
+    MachineApplicable,
+    /// A plausible fix that still requires human or agent judgment.
+    MaybeIncorrect,
+}
+
+/// A single span replacement within a [`SourceMap`](crate::SourceMap).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    /// Byte span in the source map to replace (`start == end` for pure insertion).
+    pub span: Span,
+    /// Replacement text.
+    pub replacement: String,
+}
+
+/// A structured fix attached to a [`Diagnostic`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// Human-readable description of the fix.
+    pub message: String,
+    /// Whether this fix can be applied automatically.
+    pub applicability: Applicability,
+    /// Non-overlapping edits that together perform the fix.
+    pub edits: Vec<TextEdit>,
+}
+
+/// A message about a span of source code, with optional extra labels, help, and structured fixes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
     /// Error or warning.
@@ -26,6 +55,8 @@ pub struct Diagnostic {
     pub labels: Vec<(Span, String)>,
     /// How to fix it.
     pub help: Option<String>,
+    /// Structured fix suggestions for CLI JSON, `noev check --fix`, and LSP code actions.
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl Diagnostic {
@@ -38,6 +69,7 @@ impl Diagnostic {
             span,
             labels: Vec::new(),
             help: None,
+            suggestions: Vec::new(),
         }
     }
 
@@ -56,6 +88,59 @@ impl Diagnostic {
     /// Sets the help text.
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
+        self
+    }
+
+    /// Attaches a single-edit structured suggestion.
+    pub fn with_suggestion(
+        mut self,
+        message: impl Into<String>,
+        applicability: Applicability,
+        span: Span,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.suggestions.push(Suggestion {
+            message: message.into(),
+            applicability,
+            edits: vec![TextEdit {
+                span,
+                replacement: replacement.into(),
+            }],
+        });
+        self
+    }
+
+    /// Attaches a single-edit structured suggestion in place.
+    pub fn push_suggestion(
+        &mut self,
+        message: impl Into<String>,
+        applicability: Applicability,
+        span: Span,
+        replacement: impl Into<String>,
+    ) -> &mut Self {
+        self.suggestions.push(Suggestion {
+            message: message.into(),
+            applicability,
+            edits: vec![TextEdit {
+                span,
+                replacement: replacement.into(),
+            }],
+        });
+        self
+    }
+
+    /// Attaches a multi-edit structured suggestion in place.
+    pub fn push_edits(
+        &mut self,
+        message: impl Into<String>,
+        applicability: Applicability,
+        edits: Vec<TextEdit>,
+    ) -> &mut Self {
+        self.suggestions.push(Suggestion {
+            message: message.into(),
+            applicability,
+            edits,
+        });
         self
     }
 }

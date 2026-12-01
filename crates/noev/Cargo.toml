@@ -81,6 +81,11 @@ required-features = ["ketrs", "cranelift"]
 name = "testing"
 required-features = ["ketrs", "cranelift", "llvm"]
 
+# AI-agent ergonomics, `--fix`, `--doc`, JSON CLI, and MCP tests.
+[[test]]
+name = "agent_ergonomics"
+required-features = ["ketrs"]
+
 [[bench]]
 name = "embed"
 harness = false

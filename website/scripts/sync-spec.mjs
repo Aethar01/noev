@@ -11,7 +11,12 @@ const specMeta = {
   'README.md': {
     out: 'index.md',
     title: 'Specification Overview',
-    description: 'Overview and design principles of the Noev 0.6 language specification.',
+    description: 'Overview and design principles of the Noev 0.7 language specification.',
+  },
+  'syntax.md': {
+    out: 'syntax.md',
+    title: 'Syntax & Quick Reference',
+    description: 'Concise syntax, Rust/Qiskit differences, stdlib summary, and ownership error quick-fix guide.',
   },
   'grammar.md': {
     out: 'grammar.md',
@@ -105,4 +110,10 @@ for (const [filename, meta] of Object.entries(specMeta)) {
   fs.writeFileSync(path.join(specOutDir, meta.out), frontmatter + body, 'utf8');
 }
 
-console.log(`Synced ${Object.keys(specMeta).length} spec files into website/src/content/docs/spec/`);
+// Publish raw spec/syntax.md at /syntax.md for direct consumption by tools and AI agents.
+fs.copyFileSync(
+  path.join(specSrcDir, 'syntax.md'),
+  path.join(repoRoot, 'website/public/syntax.md'),
+);
+
+console.log(`Synced ${Object.keys(specMeta).length} spec files into website/src/content/docs/spec/ and website/public/syntax.md`);

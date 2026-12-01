@@ -49,6 +49,26 @@ impl std::fmt::Display for LoadError {
     }
 }
 
+/// Loads a single in-memory `.nv` source string (for stdin `-`, `-e`, `--doc`, or MCP).
+pub fn load_inline(name: &str, text: String) -> Result<Loaded, LoadError> {
+    let mut sources = SourceMap::default();
+    let file_id = sources
+        .add(name.to_string(), text)
+        .map_err(|_| LoadError::TooLarge)?;
+    let mut ast = Ast::new();
+    let package = ast.add_package("main");
+    let root = ast.package(package).root;
+    let file = sources.file(file_id);
+    let diagnostics = noev_syntax::parse_module(&mut ast, root, &file.text, file.start);
+    ast.collect_root();
+    Ok(Loaded {
+        sources,
+        ast,
+        diagnostics,
+        default_backend: None,
+    })
+}
+
 /// Loads the `.nv` file or package directory at `path`.
 pub fn load(path: &Path) -> Result<Loaded, LoadError> {
     load_with(path, &HashMap::new())

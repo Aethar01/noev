@@ -489,3 +489,13 @@ fast and Noev builds without them.
 | 5  | IDE & editor ecosystem         | Full `noev lsp` (completions, signature help, references, rename, code actions, inlay hints, workspace symbols, semantic tokens, formatting) and VS Code extension (`editors/vscode/`) | ☑ Done |
 | 6  | Packages & hardware readiness  | Git dependencies, Cargo semver checks, `noev.lock`, parallel module loading, target real-time / `max_loop_iterations` checks, `-g` DWARF debug info | ☑ Done |
 
+### 0.7: AI-agent ergonomics, structured fixes, and verification tooling
+
+| #  | Step                           | Description                                                          | Status  |
+| -- | ------------------------------ | -------------------------------------------------------------------- | ------- |
+| 1  | Context & docs                 | Canonical `spec/syntax.md` (published as `syntax.md` and `noev guide`), `noev explain <CODE\|TOPIC>`, minimal `AGENTS.md` in `noev new`/`init`, consistent spec examples | ☑ Done |
+| 2  | Prior-aware diagnostics        | Catch Rust/Qiskit syntax (`&`/`&mut`, inherent `impl`, lifetimes `<'a>`, `!` macros, `cx`/`cnot`/`ccx` gates); suppress cascading `N003` ownership errors | ☑ Done |
+| 3  | Structured fixes & `--fix`     | Typed `Suggestion`/`TextEdit` on `Diagnostic`, emitted in `--message-format=json`, shared with LSP code actions, and auto-applied via `noev check --fix` | ☑ Done |
+| 4  | JSON, stdin, & thin MCP        | JSON output for `noev test` and `noev build --emit=plan`, stdin (`-`) and inline (`-e`) execution, thin stdio `noev mcp` server | ☑ Done |
+| 5  | Quantum testing & agent evals  | `std::testing` (`assert_approx`, `assert_complex_approx`, `assert_state_close`, `assert_unitary_close`), `noev test --doc`, and `evals/` benchmark suite | ☑ Done |
+

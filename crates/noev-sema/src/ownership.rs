@@ -12,7 +12,7 @@
 //! - whether the code is in a reversible context.
 
 use noev_syntax::ast::*;
-use noev_syntax::{Diagnostic, FxHashMap, Severity, Span, Symbol};
+use noev_syntax::{Applicability, Diagnostic, FxHashMap, Severity, Span, Symbol, TextEdit};
 
 use crate::check::{Adjust, BorrowRoot, BorrowSource, Callee, LocalId, Res, Typed};
 use crate::facts::{self, Fact, Linear, Var};
@@ -21,6 +21,41 @@ use crate::ty::{Kind, Ty, TyKind};
 
 /// Checks ownership in every function of `ast`.
 pub fn check_ownership(ast: &Ast, typed: &Typed) -> Vec<Diagnostic> {
+    check_ownership_ignoring(ast, typed, &[])
+}
+
+/// Checks ownership in every function and `const` of `ast` that has no prior parse/type error
+/// overlapping its span (suppressing cascading ownership diagnostics such as bogus `N003`s
+/// while still reporting ownership errors in unrelated clean functions).
+pub fn check_ownership_ignoring(
+    ast: &Ast,
+    typed: &Typed,
+    prior_errors: &[Diagnostic],
+) -> Vec<Diagnostic> {
+    let error_spans: Vec<Span> = prior_errors
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.span)
+        .collect();
+    let overlaps_error = |span: Span| -> bool {
+        error_spans.iter().any(|e| {
+            (e.start >= span.start && e.start <= span.end)
+                || (e.end > span.start && e.end <= span.end)
+                || (e.start <= span.start && e.end >= span.end)
+        })
+    };
+    let fn_has_prior_error = |index: usize, span: Span| -> bool {
+        if error_spans.is_empty() {
+            return false;
+        }
+        if overlaps_error(span) {
+            return true;
+        }
+        let info = &typed.fns[index];
+        info.sig.ret == Ty::ERROR
+            || info.sig.params.contains(&Ty::ERROR)
+            || info.receiver_ty == Some(Ty::ERROR)
+    };
     let irreversible = infer_reversibility(ast, typed);
     let prints = infer_printing(ast, typed);
     let method_fields = infer_method_fields(ast, typed);
@@ -57,11 +92,17 @@ pub fn check_ownership(ast: &Ast, typed: &Typed) -> Vec<Diagnostic> {
     let mut copy_needs = FxHashMap::default();
     for (index, decl) in ast.all_fns().iter().enumerate() {
         if let Some(body) = decl.body {
+            if fn_has_prior_error(index, decl.span) {
+                continue;
+            }
             checker.function_inferring(FnId::from_index(index), body, &mut copy_needs);
         }
     }
     for item in ast.all_items() {
         if let noev_syntax::ast::ItemKind::Const { value, .. } = item.kind {
+            if !error_spans.is_empty() && (overlaps_error(item.span) || typed.ty(value) == Ty::ERROR) {
+                continue;
+            }
             checker.scope.clear();
             checker.moved.clear();
             checker.lends.clear();
@@ -178,6 +219,8 @@ struct LocalInfo {
     poisoned: bool,
     /// Every remaining qubit owned by this local is proven to be in \|0⟩ (`spec/ownership.md` §9).
     zero: bool,
+    /// Where to insert `mut ` if this is a simple `let x = ...` binding (for N015 `--fix`).
+    let_mut_insert: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -2498,6 +2541,7 @@ impl Owner<'_> {
             loop_depth: self.loops.len() as u32,
             poisoned,
             zero: false,
+            let_mut_insert: None,
         };
         self.order += 1;
         self.scope.push(local);
@@ -2575,6 +2619,9 @@ impl Owner<'_> {
                 continue;
             }
             let ty = self.typed.local(local).ty;
+            if ty == Ty::ERROR {
+                continue;
+            }
             let place = Place {
                 root: local,
                 proj: Vec::new(),
@@ -2621,6 +2668,14 @@ impl Owner<'_> {
                 let mut bound = Vec::new();
                 let ty = self.typed.ty(init);
                 self.bind(pat, ty, poisoned, zero, &mut Vec::new(), &mut bound);
+                // Record exact `mut ` insertion point for simple `let x = ...` bindings.
+                let pat_node = ast.pat(pat);
+                if matches!(pat_node.kind, PatKind::Name(_))
+                    && let Some(&(local, _)) = bound.first()
+                {
+                    let pos = pat_node.span.start;
+                    self.locals[local.index()].let_mut_insert = Some(Span::new(pos, pos));
+                }
                 let locals: Vec<LocalId> = bound.iter().map(|(l, _)| *l).collect();
                 self.attach_carried(&locals, &carried);
             }
@@ -2972,12 +3027,21 @@ impl Owner<'_> {
             }
             Some(true) => {}
             None if !self.typed.local(root).mutable => {
-                self.error(
+                let insert = self.locals[root.index()].let_mut_insert;
+                let d = self.error(
                     "N015",
                     span,
                     format!("`{name}` is not declared `let mut`, so it cannot be changed"),
-                )
-                .help = Some(format!("declare it with `let mut {name}`"));
+                );
+                d.help = Some(format!("declare it with `let mut {name}`"));
+                if let Some(at) = insert {
+                    d.push_suggestion(
+                        format!("declare `{name}` as `let mut`"),
+                        Applicability::MachineApplicable,
+                        at,
+                        "mut ",
+                    );
+                }
             }
             None => {}
         }
@@ -3436,14 +3500,23 @@ impl Owner<'_> {
                         && !self.typed.local(cap.outer).mutable
                     {
                         let name = self.name(cap.outer).to_string();
-                        self.error(
+                        let insert = self.locals[cap.outer.index()].let_mut_insert;
+                        let d = self.error(
                             "N015",
                             cap.span,
                             format!(
                                 "`{name}` is not declared `let mut`, so this closure cannot mutate it"
                             ),
-                        )
-                        .help = Some(format!("declare it with `let mut {name}`"));
+                        );
+                        d.help = Some(format!("declare it with `let mut {name}`"));
+                        if let Some(at) = insert {
+                            d.push_suggestion(
+                                format!("declare `{name}` as `let mut`"),
+                                Applicability::MachineApplicable,
+                                at,
+                                "mut ",
+                            );
+                        }
                     }
                     if let Some(i) = self.lend_place(&place, id, true, false, Holder::Pending) {
                         carried.push(i);
@@ -4116,6 +4189,9 @@ impl Owner<'_> {
         let with_locals: Vec<LocalId> = self.scope[scope_mark..].to_vec();
         for local in with_locals {
             let ty = self.typed.local(local).ty;
+            if ty == Ty::ERROR {
+                continue;
+            }
             let place = Place {
                 root: local,
                 proj: Vec::new(),
@@ -4483,9 +4559,16 @@ impl Owner<'_> {
         if !copyable {
             let text = self.ast.name(name).to_string();
             let (message, or) = self.uncopyable(&text, ty);
-            self.error("N001", span, message).help = Some(format!(
+            let d = self.error("N001", span, message);
+            d.help = Some(format!(
                 "write `{text}: mv {text}` to move it into the struct{or}"
             ));
+            d.push_suggestion(
+                format!("write `{text}: mv {text}`"),
+                Applicability::MachineApplicable,
+                span,
+                format!("{text}: mv {text}"),
+            );
             let origins = if self.typed.types.has_ref(ty) {
                 self.clone_origin_lends(local)
             } else {
@@ -4507,12 +4590,21 @@ impl Owner<'_> {
             OwnKind::Mv => {
                 if let Adjust::Lend { mutable } = self.typed.adjust[id.index()] {
                     let text = self.expr_text(place_expr);
-                    self.error(
+                    let place_span = self.ast.expr(place_expr).span;
+                    let d = self.error(
                         "N004",
                         span,
                         format!("`{text}` is only lent here, so it cannot be moved"),
-                    )
-                    .help = Some("remove `mv`".into());
+                    );
+                    d.help = Some("remove `mv`".into());
+                    if place_span.start > span.start {
+                        d.push_suggestion(
+                            "remove `mv`",
+                            Applicability::MachineApplicable,
+                            Span::new(span.start, place_span.start),
+                            "",
+                        );
+                    }
                     return self.lend_and_origins(&place, place_expr, mutable, false);
                 }
                 let ty = self.typed.ty(place_expr);
@@ -4565,8 +4657,14 @@ impl Owner<'_> {
         if use_ == Use::Value && !copyable {
             let text = self.expr_text(id);
             let (message, or) = self.uncopyable(&text, ty);
-            self.error("N001", span, message).help =
-                Some(format!("write `mv {text}` to move it{or}"));
+            let d = self.error("N001", span, message);
+            d.help = Some(format!("write `mv {text}` to move it{or}"));
+            d.push_suggestion(
+                "insert `mv`",
+                Applicability::MachineApplicable,
+                Span::new(span.start, span.start),
+                "mv ",
+            );
             let origins = if self.typed.types.has_ref(ty) {
                 self.clone_origin_lends(place.root)
             } else {
@@ -4931,14 +5029,23 @@ impl Owner<'_> {
                     } else {
                         format!("`{name}`")
                     };
-                    self.error(
+                    let insert = self.locals[root.index()].let_mut_insert;
+                    let d = self.error(
                         "N015",
                         span,
                         format!(
                             "`{root_name}` is not declared `let mut`, so {what} cannot be changed"
                         ),
-                    )
-                    .help = Some(format!("declare it with `let mut {root_name}`"));
+                    );
+                    d.help = Some(format!("declare it with `let mut {root_name}`"));
+                    if let Some(at) = insert {
+                        d.push_suggestion(
+                            format!("declare `{root_name}` as `let mut`"),
+                            Applicability::MachineApplicable,
+                            at,
+                            "mut ",
+                        );
+                    }
                 }
             }
             let mut out = Vec::new();
@@ -5155,7 +5262,39 @@ impl Owner<'_> {
                             };
                             (format!("`{method}` takes ownership of `{text}`"), help)
                         };
-                        self.error("N001", receiver_expr.span, msg).help = Some(help);
+                        let is_unary_op = matches!(operator, Some("-" | "~"))
+                            && matches!(self.ast.expr(call).kind, ExprKind::Unary { .. });
+                        let d = self.error("N001", receiver_expr.span, msg);
+                        d.help = Some(help);
+                        if method.is_empty() {
+                            d.push_edits(
+                                format!("wrap as `(mv {text})`"),
+                                Applicability::MachineApplicable,
+                                vec![
+                                    TextEdit {
+                                        span: Span::new(
+                                            receiver_expr.span.start,
+                                            receiver_expr.span.start,
+                                        ),
+                                        replacement: "(mv ".into(),
+                                    },
+                                    TextEdit {
+                                        span: Span::new(
+                                            receiver_expr.span.end,
+                                            receiver_expr.span.end,
+                                        ),
+                                        replacement: ")".into(),
+                                    },
+                                ],
+                            );
+                        } else if !is_unary_op {
+                            d.push_suggestion(
+                                "insert `mv`",
+                                Applicability::MachineApplicable,
+                                Span::new(receiver_expr.span.start, receiver_expr.span.start),
+                                "mv ",
+                            );
+                        }
                         self.move_place(&place, ty, receiver_expr.span);
                     }
                     return Vec::new();
@@ -5727,12 +5866,18 @@ impl Owner<'_> {
             );
         } else if mutable && classical {
             if implicit_arg {
-                self.error(
+                let d = self.error(
                     "N016",
                     span,
                     format!("this call changes `{name}`, which holds classical data"),
-                )
-                .help = Some(format!("write `mut {name}` to show it is changed"));
+                );
+                d.help = Some(format!("write `mut {name}` to show it is changed"));
+                d.push_suggestion(
+                    "insert `mut`",
+                    Applicability::MachineApplicable,
+                    Span::new(span.start, span.start),
+                    "mut ",
+                );
             } else if through_ref.is_none() && !self.typed.local(root).mutable {
                 let root_name = self.name(root).to_string();
                 let what = if name == root_name {
@@ -5740,12 +5885,21 @@ impl Owner<'_> {
                 } else {
                     format!("`{name}`")
                 };
-                self.error(
+                let insert = self.locals[root.index()].let_mut_insert;
+                let d = self.error(
                     "N015",
                     span,
                     format!("`{root_name}` is not declared `let mut`, so {what} cannot be changed"),
-                )
-                .help = Some(format!("declare it with `let mut {root_name}`"));
+                );
+                d.help = Some(format!("declare it with `let mut {root_name}`"));
+                if let Some(at) = insert {
+                    d.push_suggestion(
+                        format!("declare `{root_name}` as `let mut`"),
+                        Applicability::MachineApplicable,
+                        at,
+                        "mut ",
+                    );
+                }
             }
         }
         self.check_lend_conflicts(place, mutable, span, None);

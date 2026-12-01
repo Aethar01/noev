@@ -11,10 +11,10 @@ before `fn`). Everywhere else `test` is an ordinary identifier.
 ```noev
 test fn bell_correlation() {
     let counts = sample 100 {
-        let mut a = |0>
-        let mut b = |0>
-        h(mut a)
-        ctrl a { x(mut b) }
+        let a = |0>
+        let b = |0>
+        a.h()
+        ctrl a { b.x() }
         (mv a.measure(), mv b.measure())
     }
     assert counts.shots() == 100
@@ -23,8 +23,8 @@ test fn bell_correlation() {
 }
 
 test(fail) fn release_non_zero() {
-    let mut q = |0>
-    x(mut q)
+    let q = |0>
+    q.x()
     unsafe { mv q.release() }
 }
 
@@ -32,6 +32,9 @@ test(fail = "out of range") fn bad_index() {
     assert false, "index out of range"
 }
 ```
+
+Both method syntax (`a.h()`) and free-function syntax (`h(a)` or `h(mut a)`) are valid on
+qubits; `let mut` is only needed when mutating classical data.
 
 ### Rules
 
@@ -95,7 +98,26 @@ noev test [PATH] [FILTER] [OPTIONS]
 | `--cranelift-opt <none\|speed\|speed-and-size>` | Override Cranelift codegen optimization setting independently of `-O` |
 | `--llvm-opt <0\|1\|2\|3\|s\|z>` | Override LLVM codegen optimization level independently of `-O` |
 | `--nocapture` | Print each test's standard output as it runs instead of hiding output for passing tests |
+| `--doc` | Extract and run fenced `` ```noev `` code blocks from `///` doc comments |
+| `--message-format=json` | Emit one NDJSON event per test and a final summary object on stdout (diagnostics on stderr) |
 
 Each test runs in an isolated runtime state with its own fresh quantum state and PRNG seed.
 On failure, `noev test` prints any captured output, the failure diagnostic, and the `--seed`
 needed to reproduce the run, and exits with status `1`.
+
+## 4. Doc-tests (`--doc`)
+
+With `--doc`, `noev test` scans `///` doc-comment blocks in the target `.nv` files for
+fenced `` ```noev `` (or untagged `` ``` ``) code blocks. Blocks tagged `noev,ignore` are
+skipped; blocks tagged `noev,compile_fail` must fail to type/ownership-check. If a block
+does not define `fn main` or a `test fn`, its statements are wrapped automatically in a
+`test fn` (hoisting any leading `use` statements) and executed.
+
+## 5. Assertion helpers (`std::testing`)
+
+`std::testing` provides exact numerical and quantum state assertions (see [std.md](std.md) §8):
+
+- `assert_approx(actual: Float, expected: Float, eps: Float)`
+- `assert_complex_approx(actual: Complex, expected: Complex, eps: Float)`
+- `assert_state_close<const N: Int>(actual: [Complex; N], expected: [Complex; N], eps: Float)` — compares two statevectors up to global phase
+- `assert_unitary_close<const N: Int>(actual: [[Complex; N]; N], expected: [[Complex; N]; N], eps: Float)` — compares two unitary matrices up to global phase

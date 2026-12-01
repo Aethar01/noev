@@ -13,7 +13,7 @@ pub mod symbol;
 pub mod token;
 
 pub use ast::Ast;
-pub use diagnostic::{Diagnostic, Severity};
+pub use diagnostic::{Applicability, Diagnostic, Severity, Suggestion, TextEdit};
 pub use lexer::{Lexed, lex, lex_at};
 pub use parser::{Parsed, parse, parse_at, parse_module};
 pub use source::{FileId, SourceFile, SourceMap, TooLarge};

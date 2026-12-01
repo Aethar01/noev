@@ -6,7 +6,7 @@
 //! the statement or item, so one mistake does not hide the rest of the file.
 
 use crate::ast::*;
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Applicability, Diagnostic};
 use crate::lexer::{lex_at, scan_interpolation, scan_string};
 use crate::span::Span;
 use crate::symbol::Symbol;
@@ -798,6 +798,42 @@ impl Parser<'_> {
             Ref if self.nth(1).kind == SelfValue => OwnKind::Ref,
             Mut if self.nth(1).kind == SelfValue => OwnKind::Mut,
             Ident if self.nth_is_word(0, "mv") && self.nth(1).kind == SelfValue => OwnKind::Mv,
+            Amp if self.nth(1).kind == SelfValue => {
+                let amp = self.bump().span;
+                self.bump();
+                self.error(amp, "Noev writes shared references as `ref`, not `&`")
+                    .with_help_mut("replace `&self` with `ref self`")
+                    .push_suggestion(
+                        "replace `&` with `ref `",
+                        Applicability::MachineApplicable,
+                        amp,
+                        "ref ",
+                    );
+                return Some(Receiver {
+                    kind: OwnKind::Ref,
+                    span: start.to(self.prev_span()),
+                });
+            }
+            Amp if self.nth(1).kind == Mut && self.nth(2).kind == SelfValue => {
+                let amp = self.bump().span;
+                let mut_span = self.bump().span;
+                self.bump();
+                self.error(
+                    amp.to(mut_span),
+                    "Noev writes exclusive references as `mut`, not `&mut`",
+                )
+                .with_help_mut("replace `&mut self` with `mut self`")
+                .push_suggestion(
+                    "replace `&mut` with `mut`",
+                    Applicability::MachineApplicable,
+                    amp.to(mut_span),
+                    "mut",
+                );
+                return Some(Receiver {
+                    kind: OwnKind::Mut,
+                    span: start.to(self.prev_span()),
+                });
+            }
             SelfValue => {
                 self.bump();
                 self.error(start, "say how the method takes `self`")
@@ -1056,11 +1092,31 @@ impl Parser<'_> {
     }
 
     fn impl_def(&mut self) -> ItemKind {
-        self.bump();
+        let impl_start = self.bump().span;
         let mut generics = self.generics();
         let bound = self.bound();
-        self.expect(TokenKind::For, "`for`");
-        let ty = self.ty();
+        // Catch Rust-style inherent `impl Foo { ... }` without `for`.
+        let inherent = !self.at(TokenKind::For)
+            && (self.at(TokenKind::LBrace)
+                || (self.at(TokenKind::Newline) && self.nth(1).kind == TokenKind::LBrace)
+                || self.nth_is_word(0, "where"));
+        let ty = if inherent {
+            let name = self.text(bound.span).to_string();
+            self.error(
+                impl_start.to(bound.span),
+                "Noev does not use inherent `impl` blocks",
+            )
+            .with_help_mut(format!(
+                "put methods directly inside `struct {name} {{ ... }}`; `impl` is only for `impl Trait for Type`"
+            ));
+            self.ast.push_type(TypeExpr {
+                kind: TypeKind::Error,
+                span: bound.span,
+            })
+        } else {
+            self.expect(TokenKind::For, "`for`");
+            self.ty()
+        };
         generics.wheres = self.where_clause();
         let fn_mark = self.ast.mark::<FnId>();
         let alias_mark = self.ast.mark::<TypeAlias>();
@@ -1328,6 +1384,52 @@ impl Parser<'_> {
                 TypeKind::Ref {
                     mutable,
                     borrows,
+                    inner,
+                }
+            }
+            Amp => {
+                let amp = self.bump().span;
+                // Skip any Rust lifetime token (`&'a T`) that the lexer already diagnosed.
+                if self.at(Error) {
+                    self.bump();
+                }
+                let mutable = if self.at(Mut) {
+                    let mut_span = self.bump().span;
+                    self.error(
+                        amp.to(mut_span),
+                        "Noev writes exclusive reference types as `mut T`, not `&mut T`",
+                    )
+                    .with_help_mut("replace `&mut` with `mut`")
+                    .push_suggestion(
+                        "replace `&mut` with `mut`",
+                        Applicability::MachineApplicable,
+                        amp.to(mut_span),
+                        "mut",
+                    );
+                    true
+                } else {
+                    let replacement = if self.span().start == amp.end {
+                        "ref "
+                    } else {
+                        "ref"
+                    };
+                    self.error(
+                        amp,
+                        "Noev writes shared reference types as `ref T`, not `&T`",
+                    )
+                    .with_help_mut("replace `&` with `ref`")
+                    .push_suggestion(
+                        "replace `&` with `ref`",
+                        Applicability::MachineApplicable,
+                        amp,
+                        replacement,
+                    );
+                    false
+                };
+                let inner = self.ty();
+                TypeKind::Ref {
+                    mutable,
+                    borrows: List::default(),
                     inner,
                 }
             }
@@ -1839,7 +1941,13 @@ impl Parser<'_> {
             if self.at(TokenKind::OrOr) {
                 let span = self.span();
                 self.error(span, "Noev writes logical or as `or`")
-                    .with_help_mut("replace `||` with `or`");
+                    .with_help_mut("replace `||` with `or`")
+                    .push_suggestion(
+                        "replace `||` with `or`",
+                        Applicability::MachineApplicable,
+                        span,
+                        "or",
+                    );
             }
             self.bump();
             let rhs = self.and_expr();
@@ -1854,7 +1962,13 @@ impl Parser<'_> {
             if self.at(TokenKind::AndAnd) {
                 let span = self.span();
                 self.error(span, "Noev writes logical and as `and`")
-                    .with_help_mut("replace `&&` with `and`");
+                    .with_help_mut("replace `&&` with `and`")
+                    .push_suggestion(
+                        "replace `&&` with `and`",
+                        Applicability::MachineApplicable,
+                        span,
+                        "and",
+                    );
             }
             self.bump();
             let rhs = self.not_expr();
@@ -1866,11 +1980,23 @@ impl Parser<'_> {
     fn not_expr(&mut self) -> ExprId {
         if matches!(self.kind(), TokenKind::Not | TokenKind::Bang) {
             let start = self.span();
-            if self.at(TokenKind::Bang) {
-                self.error(start, "Noev writes logical not as `not`")
-                    .with_help_mut("replace `!` with `not`");
-            }
+            let is_bang = self.at(TokenKind::Bang);
             self.bump();
+            if is_bang {
+                let replacement = if self.span().start == start.end {
+                    "not "
+                } else {
+                    "not"
+                };
+                self.error(start, "Noev writes logical not as `not`")
+                    .with_help_mut("replace `!` with `not`")
+                    .push_suggestion(
+                        "replace `!` with `not`",
+                        Applicability::MachineApplicable,
+                        start,
+                        replacement,
+                    );
+            }
             let operand = self.not_expr();
             return self.push(
                 ExprKind::Unary {
@@ -1950,6 +2076,42 @@ impl Parser<'_> {
             Ident if self.nth_is_word(0, "mv") && self.nth_starts_place(1) => self.own(OwnKind::Mv),
             Ref if self.nth_starts_place(1) => self.own(OwnKind::Ref),
             Mut if self.nth_starts_place(1) => self.own(OwnKind::Mut),
+            Amp => {
+                let amp = self.bump().span;
+                let kind = if self.at(Mut) {
+                    let mut_span = self.bump().span;
+                    self.error(
+                        amp.to(mut_span),
+                        "Noev lends mutably with `mut`, not `&mut`",
+                    )
+                    .with_help_mut("replace `&mut` with `mut`")
+                    .push_suggestion(
+                        "replace `&mut` with `mut`",
+                        Applicability::MachineApplicable,
+                        amp.to(mut_span),
+                        "mut",
+                    );
+                    OwnKind::Mut
+                } else {
+                    let replacement = if self.span().start == amp.end {
+                        "ref "
+                    } else {
+                        "ref"
+                    };
+                    self.error(amp, "Noev lends by reference with `ref`, not `&`")
+                        .with_help_mut("replace `&` with `ref`")
+                        .push_suggestion(
+                            "replace `&` with `ref`",
+                            Applicability::MachineApplicable,
+                            amp,
+                            replacement,
+                        );
+                    OwnKind::Ref
+                };
+                let place = self.place();
+                let own = self.push(ExprKind::Own { kind, place }, start);
+                self.method_calls(own)
+            }
             Ident if self.nth_is_word(0, "adj") && self.nth(1).kind == LBrace => {
                 self.bump();
                 let block_start = self.span();
@@ -2203,6 +2365,34 @@ impl Parser<'_> {
                 Question => {
                     self.bump();
                     expr = self.push(ExprKind::Try(expr), start);
+                }
+                Bang if matches!(self.nth(1).kind, LParen | LBracket)
+                    && matches!(self.ast.expr(expr).kind, ExprKind::Name(_)) =>
+                {
+                    let bang = self.bump().span;
+                    let name_text = self.text(start).to_string();
+                    let help = match name_text.as_str() {
+                        "println" | "print" => {
+                            "use `print(\"...{x}...\")` with string interpolation"
+                        }
+                        "eprintln" | "eprint" => {
+                            "use `eprint(\"...{x}...\")` with string interpolation"
+                        }
+                        "format" => "use string interpolation directly: `\"...{x}...\"`",
+                        "assert" | "assert_eq" | "assert_ne" => {
+                            "use `assert cond` or `assert a == b, \"message\"`"
+                        }
+                        "vec" => "use `Vec::new()` and `.push(...)`, or a fixed-size array `[...]`",
+                        _ => "call functions directly; Noev does not use `!` macros",
+                    };
+                    self.error(start.to(bang), format!("Noev has no `{name_text}!` macro"))
+                        .with_help_mut(help);
+                    if self.at(LParen) {
+                        let _ = self.args();
+                    } else if self.at(LBracket) {
+                        let _ = self.index();
+                    }
+                    expr = self.push(ExprKind::Error, start);
                 }
                 _ => return expr,
             }

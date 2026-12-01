@@ -326,6 +326,39 @@ impl Lexer<'_> {
             (b']', ..) => (RBracket, 1),
             (b'{', ..) => (LBrace, 1),
             (b'}', ..) => (RBrace, 1),
+            (b'\'', ..) => {
+                self.pos += 1;
+                // Detect Rust-style char literal `'x'` / `'\n'` vs lifetime `'a`.
+                if self.peek(0) == b'\\' && self.peek(2) == b'\'' {
+                    self.pos += 3;
+                    let span = Span::new(start as u32, self.pos as u32);
+                    self.diagnostics.push(
+                        Diagnostic::error(span, "Noev has no character literals")
+                            .with_help("use a single-character `String`, such as \"\\n\""),
+                    );
+                } else if self.peek(0) != 0 && self.peek(0) != b'\n' && self.peek(1) == b'\'' {
+                    self.pos += 2;
+                    let span = Span::new(start as u32, self.pos as u32);
+                    self.diagnostics.push(
+                        Diagnostic::error(span, "Noev has no character literals")
+                            .with_help("use a single-character `String`, such as \"a\""),
+                    );
+                } else if self.peek(0).is_ascii_alphabetic() || self.peek(0) == b'_' {
+                    while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == b'_' {
+                        self.pos += 1;
+                    }
+                    let span = Span::new(start as u32, self.pos as u32);
+                    self.diagnostics.push(
+                        Diagnostic::error(span, "Noev has no lifetime parameters")
+                            .with_help(
+                                "use place-based borrows such as `ref[param] T` instead of lifetime parameters",
+                            ),
+                    );
+                } else {
+                    self.error(start, "unexpected character");
+                }
+                return self.push(Error, start);
+            }
             _ => {
                 self.pos += 1;
                 self.error(start, "unexpected character");

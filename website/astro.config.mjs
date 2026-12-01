@@ -76,6 +76,7 @@ export default defineConfig({
           collapsed: false,
           items: [
             { label: 'Overview', slug: 'spec' },
+            { label: 'Syntax Quick Reference', slug: 'spec/syntax' },
             { label: 'Grammar', slug: 'spec/grammar' },
             { label: 'Types', slug: 'spec/types' },
             { label: 'Ownership', slug: 'spec/ownership' },

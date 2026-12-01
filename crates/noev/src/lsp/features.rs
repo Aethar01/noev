@@ -115,6 +115,7 @@ impl Document {
             if path_head.ends_with("std") {
                 for m in [
                     "quantum",
+                    "testing",
                     "collections",
                     "iter",
                     "convert",
@@ -615,6 +616,38 @@ impl Document {
             let dr = self.range(d.span);
             let overlaps = dr.end.line >= range.start.line && dr.start.line <= range.end.line;
             if !overlaps {
+                continue;
+            }
+            // Structured compiler suggestions take priority over heuristic fallbacks.
+            if !d.suggestions.is_empty() {
+                for s in &d.suggestions {
+                    let edits: Vec<TextEdit> = s
+                        .edits
+                        .iter()
+                        .filter(|e| self.in_file(e.span))
+                        .map(|e| TextEdit {
+                            range: self.range(e.span),
+                            new_text: e.replacement.clone(),
+                        })
+                        .collect();
+                    if edits.is_empty() {
+                        continue;
+                    }
+                    let mut changes = HashMap::new();
+                    changes.insert(uri.clone(), edits);
+                    actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                        title: s.message.clone(),
+                        kind: Some(CodeActionKind::QUICKFIX),
+                        is_preferred: Some(
+                            s.applicability == noev_syntax::Applicability::MachineApplicable,
+                        ),
+                        edit: Some(WorkspaceEdit {
+                            changes: Some(changes),
+                            ..WorkspaceEdit::default()
+                        }),
+                        ..CodeAction::default()
+                    }));
+                }
                 continue;
             }
             match d.code {

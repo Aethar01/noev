@@ -1,11 +1,12 @@
 # Noev Language Specification
 
-Version 0.6. These documents define the Noev language. Any conforming compiler or runtime
+Version 0.7. These documents define the Noev language. Any conforming compiler or runtime
 implements them, and when an implementation disagrees with these documents, the
 implementation is wrong unless the specification is intentionally revised.
 
 | Document                       | Covers                                                    |
 | ------------------------------ | --------------------------------------------------------- |
+| [syntax.md](syntax.md)         | Concise syntax, Rust/Qiskit differences, stdlib, and error cheat sheet |
 | [grammar.md](grammar.md)       | Lexical structure and syntax                              |
 | [types.md](types.md)           | Types, linearity, literals, conversions                   |
 | [ownership.md](ownership.md)   | Moves, borrows, consumption, reversible contexts, errors  |

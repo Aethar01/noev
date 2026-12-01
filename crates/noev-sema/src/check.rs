@@ -6,7 +6,7 @@
 //! id ([`Typed`]), which the ownership checker reads.
 
 use noev_syntax::ast::*;
-use noev_syntax::{Diagnostic, FxHashMap, Span, Symbol};
+use noev_syntax::{Applicability, Diagnostic, FxHashMap, Span, Symbol};
 
 use crate::prelude::{self, Builtin, Math, Reversible, Sig};
 use crate::resolve::{self, Binding, Entry, Found, Ns, PathError, PathWords, Scopes, Visible};
@@ -3189,8 +3189,19 @@ impl<'a> Checker<'a> {
                 }
                 let text = self.path_text(segments);
                 let message = format!("cannot find the type `{text}`");
-                let help = self.std_help(ast.list(segments)[0]);
-                self.error(node.span, message).help = help;
+                let first = ast.list(segments)[0];
+                let help = self.std_help(first);
+                let import = self.std_import_edit(first);
+                let d = self.error(node.span, message);
+                d.help = help;
+                if let Some((use_stmt, insert_span)) = import {
+                    d.push_suggestion(
+                        format!("import `{use_stmt}`"),
+                        Applicability::MachineApplicable,
+                        insert_span,
+                        format!("{use_stmt}\n"),
+                    );
+                }
                 Ty::ERROR
             }
         }
@@ -5140,10 +5151,10 @@ impl<'a> Checker<'a> {
         self.struct_params.contains_key(&id).then_some(id)
     }
 
-    /// The help for a standard-library name used without its `use`, if it is one.
-    fn std_help(&self, name: Symbol) -> Option<String> {
+    /// The `std::<module>` that exports `name`, if it is a non-prelude stdlib item.
+    fn std_module(&self, name: Symbol) -> Option<&'static str> {
         let text = self.name(name);
-        let module = resolve::std_module_of(text).or(match text {
+        resolve::std_module_of(text).or(match text {
             "From" => Some("convert"),
             "Iterator" => Some("iter"),
             "Map" | "Set" => Some("collections"),
@@ -5151,12 +5162,55 @@ impl<'a> Checker<'a> {
             | "qft" | "iqft" | "phase_oracle" | "grover_diffuse" | "grover_search" | "QInt" => {
                 Some("quantum")
             }
+            "assert_approx" | "assert_complex_approx" | "assert_state_close"
+            | "assert_unitary_close" => Some("testing"),
             _ => None,
-        })?;
+        })
+    }
+
+    /// The help for a standard-library name used without its `use`, if it is one.
+    fn std_help(&self, name: Symbol) -> Option<String> {
+        let text = self.name(name);
+        let module = self.std_module(name)?;
         Some(format!(
             "`{text}` is in `std::{module}`, which the prelude does not import: add \
              `use std::{module}::{text}`"
         ))
+    }
+
+    /// A structured `use std::...` insertion at the start of the current module.
+    fn std_import_edit(&self, name: Symbol) -> Option<(String, Span)> {
+        let text = self.name(name);
+        let module = self.std_module(name)?;
+        let items = self.ast.list(self.ast.module(self.module).items);
+        let pos = items
+            .first()
+            .map_or(0, |&item| self.ast.item(item).span.start);
+        Some((format!("use std::{module}::{text}"), Span::new(pos, pos)))
+    }
+
+    /// Help message for Qiskit/Q#-style controlled or adjoint gate names.
+    fn quantum_prior_help(text: &str) -> Option<&'static str> {
+        match text {
+            "cx" | "cnot" => Some("Noev writes controlled gates with `ctrl`: `ctrl a { b.x() }`"),
+            "ccx" | "toffoli" => {
+                Some("Noev writes doubly-controlled gates with `ctrl`: `ctrl a, b { c.x() }`")
+            }
+            "cy" => Some("Noev writes controlled gates with `ctrl`: `ctrl a { b.y() }`"),
+            "cz" => Some("Noev writes controlled gates with `ctrl`: `ctrl a { b.z() }`"),
+            "ch" => Some("Noev writes controlled gates with `ctrl`: `ctrl a { b.h() }`"),
+            "cs" => Some("Noev writes controlled gates with `ctrl`: `ctrl a { b.s() }`"),
+            "ct" => Some("Noev writes controlled gates with `ctrl`: `ctrl a { b.t() }`"),
+            "cp" | "crx" | "cry" | "crz" => {
+                Some("Noev writes controlled rotations with `ctrl`: `ctrl a { b.rz(theta) }` (or `p`/`rx`/`ry`)")
+            }
+            "cswap" | "fredkin" => {
+                Some("Noev writes controlled swaps with `ctrl`: `ctrl a { swap(b, c) }`")
+            }
+            "sdg" => Some("Noev writes inverse gates with `adj`: `adj q.s()`"),
+            "tdg" => Some("Noev writes inverse gates with `adj`: `adj q.t()`"),
+            _ => None,
+        }
     }
 
     /// The function `name` names in the module `at`, or as written here when `at` is `None`:
@@ -5389,8 +5443,19 @@ impl<'a> Checker<'a> {
         }
         let text = self.path_text(segments);
         let message = format!("cannot find the value `{text}`");
-        let help = self.std_help(self.ast.list(segments)[0]);
-        self.error(span, message).help = help;
+        let first = self.ast.list(segments)[0];
+        let help = self.std_help(first);
+        let import = self.std_import_edit(first);
+        let d = self.error(span, message);
+        d.help = help;
+        if let Some((use_stmt, insert_span)) = import {
+            d.push_suggestion(
+                format!("import `{use_stmt}`"),
+                Applicability::MachineApplicable,
+                insert_span,
+                format!("{use_stmt}\n"),
+            );
+        }
         Ty::ERROR
     }
 
@@ -6131,8 +6196,18 @@ impl<'a> Checker<'a> {
         }
         let text = self.name(name).to_string();
         if let Some(help) = self.std_help(name) {
+            let import = self.std_import_edit(name);
             let message = format!("cannot find the function `{text}`");
-            self.error(callee_expr.span, message).help = Some(help);
+            let d = self.error(callee_expr.span, message);
+            d.help = Some(help);
+            if let Some((use_stmt, insert_span)) = import {
+                d.push_suggestion(
+                    format!("import `{use_stmt}`"),
+                    Applicability::MachineApplicable,
+                    insert_span,
+                    format!("{use_stmt}\n"),
+                );
+            }
             return self.skip_args(args);
         }
         if text == "split" {
@@ -6152,7 +6227,11 @@ impl<'a> Checker<'a> {
         } else {
             format!("cannot find the function `{text}`")
         };
-        self.error(callee_expr.span, message);
+        let prior_help = Self::quantum_prior_help(&text);
+        let d = self.error(callee_expr.span, message);
+        if let Some(help) = prior_help {
+            d.help = Some(help.to_string());
+        }
         self.skip_args(args)
     }
 
@@ -6889,8 +6968,17 @@ impl<'a> Checker<'a> {
             return self.concat_fn(id, Some((receiver, base)), args, span);
         }
         let Some((callee, sig)) = self.lookup_method(base, method, span) else {
-            let message = format!("{} has no method `{}`", self.show(base), self.name(method));
-            self.error(span, message);
+            let mname = self.name(method).to_string();
+            let message = format!("{} has no method `{mname}`", self.show(base));
+            let prior_help = if base == Ty::QUBIT {
+                Self::quantum_prior_help(&mname)
+            } else {
+                None
+            };
+            let d = self.error(span, message);
+            if let Some(help) = prior_help {
+                d.help = Some(help.to_string());
+            }
             return self.skip_args(args);
         };
         if let Callee::Fn(f) = callee {

@@ -316,3 +316,13 @@ Standard quantum traits and generic reversible building blocks:
 `std::backend` (`Backend`, `Target`, `Level`, `Capabilities`, `Circuit`, `Instruction`,
 `Op`, `GateKind`, `Shots`, `ShotCount`, `BackendError`) is specified in
 [runtime.md](runtime.md) §3–§5.
+
+## 8. Testing helpers (`std::testing`)
+
+Assertion helpers for floating-point, complex, statevector, and unitary verification in
+`test fn`s (see [testing.md](testing.md) §5):
+
+- `assert_approx(actual: Float, expected: Float, eps: Float)` — asserts `|actual - expected| <= eps`.
+- `assert_complex_approx(actual: Complex, expected: Complex, eps: Float)` — asserts `|actual - expected| <= eps`.
+- `assert_state_close<const N: Int>(actual: [Complex; N], expected: [Complex; N], eps: Float)` — aligns global phase using the largest-magnitude entry of `expected` and asserts every amplitude differs by at most `eps`.
+- `assert_unitary_close<const N: Int>(actual: [[Complex; N]; N], expected: [[Complex; N]; N], eps: Float)` — aligns global phase using the largest-magnitude entry of `expected` and asserts every matrix entry differs by at most `eps`.

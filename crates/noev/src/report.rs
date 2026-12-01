@@ -6,7 +6,7 @@
 use std::io::Write;
 
 use anstyle::{AnsiColor, Effects, Style};
-use noev_syntax::{Diagnostic, Severity, SourceFile, SourceMap, Span};
+use noev_syntax::{Applicability, Diagnostic, Severity, SourceFile, SourceMap, Span};
 
 use crate::MessageFormat;
 
@@ -150,8 +150,16 @@ fn span_json(files: &mut Files, span: Span) -> serde_json::Value {
     })
 }
 
-/// One JSON object per diagnostic (NDJSON).
-fn json(out: &mut impl Write, files: &mut Files, d: &Diagnostic) -> std::io::Result<()> {
+/// Serializes `diagnostics` to a vector of JSON objects matching `--message-format=json`.
+pub fn to_json_values(sources: &SourceMap, diagnostics: &[Diagnostic]) -> Vec<serde_json::Value> {
+    let mut files = Files::new(sources);
+    diagnostics
+        .iter()
+        .map(|d| diagnostic_json(&mut files, d))
+        .collect()
+}
+
+fn diagnostic_json(files: &mut Files, d: &Diagnostic) -> serde_json::Value {
     let (sev, _) = severity(d);
     let labels: Vec<serde_json::Value> = d
         .labels
@@ -165,14 +173,49 @@ fn json(out: &mut impl Write, files: &mut Files, d: &Diagnostic) -> std::io::Res
             obj
         })
         .collect();
-    let payload = serde_json::json!({
+    let suggestions: Vec<serde_json::Value> = d
+        .suggestions
+        .iter()
+        .map(|s| {
+            let applicability = match s.applicability {
+                Applicability::MachineApplicable => "machine-applicable",
+                Applicability::MaybeIncorrect => "maybe-incorrect",
+            };
+            let edits: Vec<serde_json::Value> = s
+                .edits
+                .iter()
+                .map(|e| {
+                    let mut obj = span_json(files, e.span);
+                    if let Some(map) = obj.as_object_mut() {
+                        map.insert(
+                            "replacement".into(),
+                            serde_json::Value::String(e.replacement.clone()),
+                        );
+                    }
+                    obj
+                })
+                .collect();
+            serde_json::json!({
+                "message": s.message,
+                "applicability": applicability,
+                "edits": edits,
+            })
+        })
+        .collect();
+    serde_json::json!({
         "severity": sev,
         "code": d.code,
         "message": d.message,
         "span": span_json(files, d.span),
         "labels": labels,
         "help": d.help,
-    });
+        "suggestions": suggestions,
+    })
+}
+
+/// One JSON object per diagnostic (NDJSON).
+fn json(out: &mut impl Write, files: &mut Files, d: &Diagnostic) -> std::io::Result<()> {
+    let payload = diagnostic_json(files, d);
     writeln!(out, "{payload}")
 }
 

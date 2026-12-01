@@ -582,6 +582,75 @@ pub struct QInt<const N: Int> {
 }
 ";
 
+/// The standard library's `std::testing` module (`spec/std.md` §8): numerical and
+/// global-phase-invariant quantum assertion helpers.
+const STD_TESTING: &str = "
+pub fn assert_approx(actual: Float, expected: Float, eps: Float) {
+    let diff = (actual - expected).abs()
+    assert diff <= eps, \"assert_approx failed: actual={actual}, expected={expected}, diff={diff} > eps={eps}\"
+}
+
+pub fn assert_complex_approx(actual: Complex, expected: Complex, eps: Float) {
+    let diff = (actual - expected).abs()
+    assert diff <= eps, \"assert_complex_approx failed: actual={actual}, expected={expected}, diff={diff} > eps={eps}\"
+}
+
+pub fn assert_state_close<const N: Int>(actual: [Complex; N], expected: [Complex; N], eps: Float) {
+    let mut pivot = 0
+    let mut max_mag = -1.0
+    for i in 0..N {
+        let mag = expected[i].abs()
+        if mag > max_mag {
+            max_mag = mag
+            pivot = i
+        }
+    }
+    let phase = if max_mag > eps and actual[pivot].abs() > 1e-15 {
+        Complex::polar(1.0, expected[pivot].arg() - actual[pivot].arg())
+    } else {
+        Complex(1.0)
+    }
+    for i in 0..N {
+        let diff = (actual[i] * phase - expected[i]).abs()
+        assert diff <= eps, \"assert_state_close failed at index {i}: diff={diff} > eps={eps}\"
+    }
+}
+
+pub fn assert_unitary_close<const N: Int>(
+    actual: [[Complex; N]; N],
+    expected: [[Complex; N]; N],
+    eps: Float,
+) {
+    let mut pivot_r = 0
+    let mut pivot_c = 0
+    let mut max_mag = -1.0
+    for r in 0..N {
+        for c in 0..N {
+            let mag = expected[r][c].abs()
+            if mag > max_mag {
+                max_mag = mag
+                pivot_r = r
+                pivot_c = c
+            }
+        }
+    }
+    let phase = if max_mag > eps and actual[pivot_r][pivot_c].abs() > 1e-15 {
+        Complex::polar(
+            1.0,
+            expected[pivot_r][pivot_c].arg() - actual[pivot_r][pivot_c].arg(),
+        )
+    } else {
+        Complex(1.0)
+    }
+    for r in 0..N {
+        for c in 0..N {
+            let diff = (actual[r][c] * phase - expected[r][c]).abs()
+            assert diff <= eps, \"assert_unitary_close failed at ({r}, {c}): diff={diff} > eps={eps}\"
+        }
+    }
+}
+";
+
 /// The standard library's `std::iter` module (`spec/std.md` §6): the `Iterator` trait.
 const STD_ITER: &str = "
 pub trait Iterator {
@@ -993,6 +1062,11 @@ impl Ast {
                 .any(|e| matches!(e.kind, ExprKind::Closure { .. }));
         let backend = named("backend");
         let quantum = named("quantum");
+        let testing = named("testing")
+            || named("assert_approx")
+            || named("assert_complex_approx")
+            || named("assert_state_close")
+            || named("assert_unitary_close");
         if self.std.is_none()
             && (named("std")
                 || measure
@@ -1000,7 +1074,8 @@ impl Ast {
                 || fn_traits
                 || iter_mod
                 || collections
-                || quantum)
+                || quantum
+                || testing)
         {
             let std = self.add_package("std");
             let root = self.package(std).root;
@@ -1030,6 +1105,10 @@ impl Ast {
             if quantum {
                 let module = self.add_module(root, "quantum");
                 self.std_module(module, STD_QUANTUM);
+            }
+            if testing {
+                let module = self.add_module(root, "testing");
+                self.std_module(module, STD_TESTING);
             }
             if backend {
                 let module = self.add_module(root, "backend");

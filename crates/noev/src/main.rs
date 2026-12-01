@@ -1,7 +1,11 @@
 //! The `noev` command-line interface.
 
 mod doc;
+mod doctest;
+mod explain;
+mod fix;
 mod lsp;
+mod mcp;
 mod repl;
 mod report;
 
@@ -38,9 +42,17 @@ struct Cli {
 enum Command {
     /// Check a program for type, ownership, and target-capability errors without building it
     Check {
-        /// The `.nv` file or package directory to check
+        /// The `.nv` file, package directory, or `-` to read from stdin
         #[arg(default_value = ".")]
         file: PathBuf,
+
+        /// Inline `.nv` source code to check instead of reading a file
+        #[arg(short = 'e', long = "eval", value_name = "CODE")]
+        eval: Option<String>,
+
+        /// Automatically apply machine-applicable fixes (`mv`, `mut`, imports, syntax) in place
+        #[arg(long)]
+        fix: bool,
 
         /// Backend target (`ketrs`, `export`, a `.toml`/plug-in path, or cached `NAME[:DEVICE]`)
         #[arg(long, value_name = "NAME[:DEVICE]")]
@@ -90,9 +102,13 @@ enum Command {
 
     /// Run a program, with its quantum parts on a backend (the ketrs simulator unless chosen)
     Run {
-        /// The `.nv` file or package directory to run
+        /// The `.nv` file, package directory, or `-` to read from stdin
         #[arg(default_value = ".")]
         file: PathBuf,
+
+        /// Inline `.nv` code to run (statements without `fn main` are wrapped automatically)
+        #[arg(short = 'e', long = "eval", value_name = "CODE")]
+        eval: Option<String>,
 
         /// Seed for the simulator's random numbers, to reproduce a run
         #[arg(long, value_name = "N")]
@@ -159,6 +175,10 @@ enum Command {
         #[arg(long)]
         nocapture: bool,
 
+        /// Extract and run fenced `` ```noev `` examples in `///` doc comments
+        #[arg(long)]
+        doc: bool,
+
         #[command(flatten)]
         messages: MessageOptions,
     },
@@ -171,6 +191,18 @@ enum Command {
 
     /// Start the language server, for editors (speaks LSP on standard input and output)
     Lsp,
+
+    /// Start a thin stdio MCP (Model Context Protocol) server for AI agents
+    Mcp,
+
+    /// Explain an ownership error code (`N001`–`N024`) or language topic
+    Explain {
+        /// Error code (e.g. `N005`) or topic (`ownership`, `borrowing`, `reversibility`, `circuits`, `kets`, `testing`, `rust-diff`, `list`)
+        topic: Option<String>,
+    },
+
+    /// Print the concise Noev syntax, stdlib, and ownership quick-reference guide
+    Guide,
 
     /// Create a new Noev package in a new directory
     New {
@@ -454,24 +486,41 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Check {
             file,
+            eval,
+            fix: do_fix,
             backend,
             messages,
-        } => match front_end(
-            &file,
-            backend.as_deref(),
-            TargetCheck::Check,
-            messages.message_format,
-        ) {
-            Ok(_) => {
-                if matches!(messages.message_format, MessageFormat::Human) {
+        } => {
+            if do_fix {
+                if eval.is_some() || file == Path::new("-") {
                     anstream::eprintln!(
-                        "{NOTE}note:{NOTE:#} syntax, types and ownership were checked"
+                        "{ERROR}error:{ERROR:#} `--fix` requires a file or package path on disk"
                     );
+                    return ExitCode::from(2);
                 }
-                ExitCode::SUCCESS
+                return check_and_fix(&file, backend.as_deref(), messages.message_format);
             }
-            Err(code) => code,
-        },
+            let loaded = match load_input(&file, eval.as_deref(), false) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            match front_end_loaded(
+                loaded,
+                backend.as_deref(),
+                TargetCheck::Check,
+                messages.message_format,
+            ) {
+                Ok(_) => {
+                    if matches!(messages.message_format, MessageFormat::Human) {
+                        anstream::eprintln!(
+                            "{NOTE}note:{NOTE:#} syntax, types and ownership were checked"
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            }
+        }
         Command::Build {
             file,
             emit,
@@ -495,6 +544,7 @@ fn main() -> ExitCode {
         ),
         Command::Run {
             file,
+            eval,
             seed,
             backend,
             opt_level,
@@ -503,6 +553,7 @@ fn main() -> ExitCode {
             messages,
         } => run(
             &file,
+            eval.as_deref(),
             seed,
             backend.as_deref(),
             circuit_opt.unwrap_or(opt_level),
@@ -520,20 +571,39 @@ fn main() -> ExitCode {
             opt,
             circuit_opt,
             nocapture,
+            doc,
             messages,
-        } => run_tests(
-            &path,
-            filter.as_deref(),
-            list,
-            seed,
-            backend.as_deref(),
-            compile || codegen.is_some(),
-            codegen,
-            &opt,
-            circuit_opt.unwrap_or(opt.opt_level),
-            nocapture,
-            messages.message_format,
-        ),
+        } => {
+            if doc {
+                let seed = seed.unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos() as u64)
+                });
+                return doctest::run_doctests(
+                    &path,
+                    filter.as_deref(),
+                    list,
+                    seed,
+                    backend.as_deref(),
+                    circuit_opt.unwrap_or(opt.opt_level),
+                    messages.message_format,
+                );
+            }
+            run_tests(
+                &path,
+                filter.as_deref(),
+                list,
+                seed,
+                backend.as_deref(),
+                compile || codegen.is_some(),
+                codegen,
+                &opt,
+                circuit_opt.unwrap_or(opt.opt_level),
+                nocapture,
+                messages.message_format,
+            )
+        }
         Command::Target { command } => target_cmd(command),
         Command::Lsp => match lsp::serve() {
             Ok(()) => ExitCode::SUCCESS,
@@ -542,6 +612,35 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Command::Mcp => match mcp::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                anstream::eprintln!("noev mcp: {error}");
+                ExitCode::from(1)
+            }
+        },
+        Command::Explain { topic } => {
+            let query = topic.as_deref().unwrap_or("list");
+            match explain::explain(query) {
+                Some(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    anstream::eprintln!(
+                        "{ERROR}error:{ERROR:#} unknown error code or topic `{query}`"
+                    );
+                    anstream::eprintln!(
+                        "{NOTE}note:{NOTE:#} run `noev explain list` to see all error codes and topics"
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Command::Guide => {
+            print!("{}", explain::GUIDE_MD);
+            ExitCode::SUCCESS
+        }
         Command::New { name, lib } => {
             scaffold_package(&PathBuf::from(&name), Some(&name), lib, true)
         }
@@ -624,6 +723,189 @@ struct Checked {
     backend: Option<String>,
 }
 
+/// Wraps bare statements into `fn main() { ... }` when running inline (`-e`) or stdin (`-`)
+/// snippets that do not already define `main`.
+pub(crate) fn wrap_inline_main(code: &str) -> String {
+    let has_main = code.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("fn main(") || t.starts_with("pub fn main(")
+    });
+    if has_main {
+        return code.to_string();
+    }
+    let mut imports = Vec::new();
+    let mut body = Vec::new();
+    let mut in_header = true;
+    for line in code.lines() {
+        let t = line.trim();
+        if in_header && (t.is_empty() || t.starts_with("use ") || t.starts_with("//")) {
+            imports.push(line);
+        } else {
+            in_header = false;
+            body.push(line);
+        }
+    }
+    let mut out = String::new();
+    for line in imports {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("fn main() {\n");
+    for line in body {
+        out.push_str("    ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// Loads source from `-e CODE`, stdin (`-`), or a file/package path.
+fn load_input(
+    file: &Path,
+    eval: Option<&str>,
+    auto_wrap_main: bool,
+) -> Result<package::Loaded, ExitCode> {
+    if let Some(code) = eval {
+        let src = if auto_wrap_main {
+            wrap_inline_main(code)
+        } else {
+            code.to_string()
+        };
+        return package::load_inline("<eval>.nv", src).map_err(|error| {
+            anstream::eprintln!("noev: {error}");
+            ExitCode::from(2)
+        });
+    }
+    if file == Path::new("-") {
+        use std::io::Read;
+        let mut buf = String::new();
+        if let Err(error) = std::io::stdin().read_to_string(&mut buf) {
+            anstream::eprintln!("noev: cannot read stdin: {error}");
+            return Err(ExitCode::from(2));
+        }
+        let src = if auto_wrap_main {
+            wrap_inline_main(&buf)
+        } else {
+            buf
+        };
+        return package::load_inline("<stdin>.nv", src).map_err(|error| {
+            anstream::eprintln!("noev: {error}");
+            ExitCode::from(2)
+        });
+    }
+    package::load(file).map_err(|error| {
+        anstream::eprintln!("noev: {error}");
+        ExitCode::from(2)
+    })
+}
+
+/// Runs `noev check --fix`, applying `MachineApplicable` suggestions until convergence.
+fn check_and_fix(file: &Path, backend_arg: Option<&str>, format: MessageFormat) -> ExitCode {
+    let mut total_edits = 0usize;
+    let mut touched_files: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        let loaded = match package::load(file) {
+            Ok(l) => l,
+            Err(error) => {
+                anstream::eprintln!("noev: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        let (sources, diags) = match collect_diagnostics(loaded, backend_arg, TargetCheck::Check) {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        };
+        let rep = match fix::apply_to_disk(&sources, &diags) {
+            Ok(r) => r,
+            Err(msg) => {
+                anstream::eprintln!("{ERROR}error:{ERROR:#} {msg}");
+                return ExitCode::from(2);
+            }
+        };
+        if rep.edits_applied == 0 {
+            break;
+        }
+        total_edits += rep.edits_applied;
+        for f in rep.files_modified {
+            if !touched_files.contains(&f) {
+                touched_files.push(f);
+            }
+        }
+    }
+    if total_edits > 0 && matches!(format, MessageFormat::Human) {
+        anstream::eprintln!(
+            "{NOTE}fixed:{NOTE:#} applied {total_edits} {} across {} {}",
+            if total_edits == 1 { "edit" } else { "edits" },
+            touched_files.len(),
+            if touched_files.len() == 1 {
+                "file"
+            } else {
+                "files"
+            }
+        );
+    }
+    match front_end(file, backend_arg, TargetCheck::Check, format) {
+        Ok(_) => {
+            if matches!(format, MessageFormat::Human) {
+                anstream::eprintln!("{NOTE}note:{NOTE:#} syntax, types and ownership were checked");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(code) => code,
+    }
+}
+
+/// Runs all checking phases without printing diagnostics (used by `--fix`).
+fn collect_diagnostics(
+    loaded: package::Loaded,
+    backend_arg: Option<&str>,
+    target_check: TargetCheck,
+) -> Result<(noev_syntax::SourceMap, Vec<noev_syntax::Diagnostic>), ExitCode> {
+    let package::Loaded {
+        sources,
+        ast,
+        mut diagnostics,
+        default_backend,
+    } = loaded;
+    let effective_backend = backend_arg.map(str::to_string).or(default_backend);
+    let target_spec = match target_check {
+        TargetCheck::None => None,
+        TargetCheck::Run if effective_backend.as_deref() == Some("export") => None,
+        TargetCheck::Check | TargetCheck::Run => {
+            let spec = effective_backend.as_deref().unwrap_or("ketrs");
+            match noev_runtime::plugin::resolve_target_spec(spec) {
+                Ok(target) => Some(target),
+                Err(error) => {
+                    anstream::eprintln!("{ERROR}error:{ERROR:#} {error}");
+                    return Err(ExitCode::from(2));
+                }
+            }
+        }
+    };
+    let (typed, type_errors) = noev_sema::check(&ast);
+    let errors = |d: &[noev_syntax::Diagnostic]| {
+        d.iter().any(|d| d.severity == noev_syntax::Severity::Error)
+    };
+    if !errors(&diagnostics) {
+        diagnostics.extend(noev_sema::check_ownership_ignoring(
+            &ast,
+            &typed,
+            &type_errors,
+        ));
+        if !errors(&diagnostics) && !errors(&type_errors) {
+            let (found, warnings) = noev_sema::check_circuits(&ast, &typed);
+            diagnostics.extend(warnings);
+            if let Some(target) = &target_spec {
+                diagnostics.extend(noev_sema::check_target(&ast, &typed, &found, target));
+            }
+        }
+    }
+    diagnostics.extend(type_errors);
+    diagnostics.sort_by_key(|d| d.span.start);
+    Ok((sources, diagnostics))
+}
+
 /// Reads and checks the `.nv` file or package at `file`, printing its diagnostics. Fails with
 /// exit status 1 when there are errors, and 2 when nothing could be checked.
 fn front_end(
@@ -676,9 +958,13 @@ fn front_end_loaded(
     let errors = |d: &[noev_syntax::Diagnostic]| {
         d.iter().any(|d| d.severity == noev_syntax::Severity::Error)
     };
-    if !errors(&diagnostics) && !errors(&type_errors) {
-        diagnostics.extend(noev_sema::check_ownership(&ast, &typed));
-        if !errors(&diagnostics) {
+    if !errors(&diagnostics) {
+        diagnostics.extend(noev_sema::check_ownership_ignoring(
+            &ast,
+            &typed,
+            &type_errors,
+        ));
+        if !errors(&diagnostics) && !errors(&type_errors) {
             let (found, warnings) = noev_sema::check_circuits(&ast, &typed);
             circuits = found;
             diagnostics.extend(warnings);
@@ -826,6 +1112,7 @@ fn build(
         Emit::Ir | Emit::Plan => {
             let text = match emit {
                 Emit::Ir => program.to_string(),
+                Emit::Plan if matches!(format, MessageFormat::Json) => plan_json(&checked),
                 Emit::Plan => plan(&checked),
                 _ => unreachable!(),
             };
@@ -1304,6 +1591,7 @@ fn report_runtime_error(
 /// Runs `file`'s `main` once. Standard output is only what the program prints.
 fn run(
     file: &Path,
+    eval: Option<&str>,
     seed: Option<u64>,
     backend: Option<&str>,
     circuit_opt: u8,
@@ -1311,7 +1599,11 @@ fn run(
     format: MessageFormat,
 ) -> ExitCode {
     use std::io::{IsTerminal, Write};
-    let checked = match front_end(file, backend, TargetCheck::Run, format) {
+    let loaded = match load_input(file, eval, true) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let checked = match front_end_loaded(loaded, backend, TargetCheck::Run, format) {
         Ok(checked) => checked,
         Err(code) => return code,
     };
@@ -1460,6 +1752,100 @@ fn plan(checked: &Checked) -> String {
     rows.iter()
         .map(|(name, how)| format!("{name:<width$}  {how}\n"))
         .collect()
+}
+
+/// Structured JSON form of `--emit=plan` (`--message-format=json`).
+fn plan_json(checked: &Checked) -> String {
+    let ast = &checked.ast;
+    let circuits = &checked.circuits;
+    let lines: Vec<_> = checked
+        .sources
+        .files()
+        .iter()
+        .map(report::Lines::new)
+        .collect();
+    let loc = |span: noev_syntax::Span| {
+        let id = checked.sources.find(span.start);
+        let file = checked.sources.file(id);
+        let (line, column) = lines[id.index()].line_col(span.start);
+        serde_json::json!({
+            "file": file.name,
+            "line": line,
+            "column": column,
+        })
+    };
+    let reason_of = |info: &noev_sema::CircuitInfo| -> Option<(String, noev_syntax::Span)> {
+        if let Some((span, what)) = &info.not_circuit {
+            Some((what.clone(), *span))
+        } else if let Some((span, why)) = &info.feedback_unsupported {
+            Some((format!("{why}, not compiled yet"), *span))
+        } else if let Some(span) = info.inspects {
+            Some(("it reads amplitudes".into(), span))
+        } else {
+            info.releases
+                .map(|span| ("the simulator checks its `release`".into(), span))
+        }
+    };
+    let mut runs: Vec<_> = circuits
+        .runs
+        .iter()
+        .map(|(&id, info)| (ast.expr(id).span, info))
+        .collect();
+    runs.sort_by_key(|(span, _)| span.start);
+    let samples: Vec<serde_json::Value> = runs
+        .into_iter()
+        .map(|(span, info)| {
+            let reason = reason_of(info);
+            let mode = if !info.quantum {
+                "classical"
+            } else if reason.is_none() {
+                "circuit"
+            } else {
+                "shot_by_shot"
+            };
+            serde_json::json!({
+                "location": loc(span),
+                "quantum": info.quantum,
+                "is_circuit": info.quantum && info.not_circuit.is_none(),
+                "mode": mode,
+                "reason": reason.as_ref().map(|(r, _)| r),
+                "reason_location": reason.as_ref().map(|(_, s)| loc(*s)),
+            })
+        })
+        .collect();
+    let functions: Vec<serde_json::Value> = ast
+        .all_fns()
+        .iter()
+        .zip(&circuits.fns)
+        .filter(|(_, info)| info.quantum)
+        .map(|(decl, info)| {
+            let reason = reason_of(info);
+            let mode = if reason.is_none() {
+                "circuit"
+            } else if info.not_circuit.is_some() {
+                "not_a_circuit"
+            } else {
+                "shot_by_shot"
+            };
+            serde_json::json!({
+                "name": ast.name(decl.name),
+                "location": loc(decl.span),
+                "quantum": info.quantum,
+                "is_circuit": info.not_circuit.is_none(),
+                "mode": mode,
+                "reason": reason.as_ref().map(|(r, _)| r),
+                "reason_location": reason.as_ref().map(|(_, s)| loc(*s)),
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "samples": samples,
+        "functions": functions,
+    });
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+    )
 }
 
 /// Writes each circuit job as `DIR/circuit-N.qasm` or `DIR/circuit-N.ll`, numbered in the
@@ -1780,11 +2166,14 @@ fn run_tests_interpreted(
         }
     }
 
+    let is_json = matches!(format, MessageFormat::Json);
     let start = std::time::Instant::now();
-    println!(
-        "running {total} {}",
-        if total == 1 { "test" } else { "tests" }
-    );
+    if !is_json {
+        println!(
+            "running {total} {}",
+            if total == 1 { "test" } else { "tests" }
+        );
+    }
 
     let mut passed = 0usize;
     struct Failure<'a> {
@@ -1802,9 +2191,10 @@ fn run_tests_interpreted(
             if !filter.is_none_or(|f| full.contains(f)) {
                 continue;
             }
+            let test_start = std::time::Instant::now();
             let test_seed = noev_runtime::cabi_compiled::derive_test_seed(seed, &full);
             let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
-            let output = if nocapture {
+            let output = if nocapture && !is_json {
                 noev_runtime::Output {
                     stdout: Box::new(std::io::stdout()),
                     stderr: Box::new(std::io::stderr()),
@@ -1816,9 +2206,36 @@ fn run_tests_interpreted(
                 }
             };
             let result = noev_runtime::run_func(&unit.program, t.func, backend, test_seed, output);
+            let test_elapsed = test_start.elapsed().as_secs_f64();
+            let out_text = String::from_utf8_lossy(&captured.borrow()).into_owned();
             if let Some((message, span)) = check_test_outcome(t.expect_fail.as_ref(), result) {
-                println!("test {full} ... FAILED");
-                let out_text = String::from_utf8_lossy(&captured.borrow()).into_owned();
+                if is_json {
+                    let span_json = span.map(|s| {
+                        let id = unit.checked.sources.find(s.start);
+                        let file = unit.checked.sources.file(id);
+                        let (line, column) = report::Lines::new(file).line_col(s.start);
+                        serde_json::json!({
+                            "file": file.name,
+                            "line": line,
+                            "column": column,
+                        })
+                    });
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "test",
+                            "name": full,
+                            "status": "failed",
+                            "seed": seed,
+                            "elapsed_secs": test_elapsed,
+                            "message": message,
+                            "span": span_json,
+                            "output": out_text,
+                        })
+                    );
+                } else {
+                    println!("test {full} ... FAILED");
+                }
                 failures.push(Failure {
                     name: full,
                     message,
@@ -1827,41 +2244,68 @@ fn run_tests_interpreted(
                     captured: out_text,
                 });
             } else {
-                println!("test {full} ... ok");
+                if is_json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "test",
+                            "name": full,
+                            "status": "ok",
+                            "seed": seed,
+                            "elapsed_secs": test_elapsed,
+                            "output": out_text,
+                        })
+                    );
+                } else {
+                    println!("test {full} ... ok");
+                }
                 passed += 1;
             }
         }
     }
 
-    if !failures.is_empty() {
-        println!("\nfailures:");
-        for fail in &failures {
-            println!("\n---- {} ----", fail.name);
-            if !fail.captured.is_empty() {
-                print!("{}", fail.captured);
-                if !fail.captured.ends_with('\n') {
-                    println!();
-                }
-            }
-            if let Some(span) = fail.span {
-                let diag = noev_syntax::Diagnostic::error(span, fail.message.clone());
-                report::print(&fail.unit.checked.sources, &[diag], format);
-            } else {
-                anstream::eprintln!("{ERROR}error:{ERROR:#} {}", fail.message);
-            }
-            println!(
-                "note: reproduce with: noev test --seed {seed} {}",
-                fail.name
-            );
-        }
-    }
-
     let elapsed = start.elapsed().as_secs_f64();
-    let status = if failures.is_empty() { "ok" } else { "FAILED" };
-    println!(
-        "\ntest result: {status}. {passed} passed; {} failed; finished in {elapsed:.2}s",
-        failures.len()
-    );
+    if is_json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "summary",
+                "status": if failures.is_empty() { "ok" } else { "failed" },
+                "passed": passed,
+                "failed": failures.len(),
+                "seed": seed,
+                "elapsed_secs": elapsed,
+            })
+        );
+    } else {
+        if !failures.is_empty() {
+            println!("\nfailures:");
+            for fail in &failures {
+                println!("\n---- {} ----", fail.name);
+                if !fail.captured.is_empty() {
+                    print!("{}", fail.captured);
+                    if !fail.captured.ends_with('\n') {
+                        println!();
+                    }
+                }
+                if let Some(span) = fail.span {
+                    let diag = noev_syntax::Diagnostic::error(span, fail.message.clone());
+                    report::print(&fail.unit.checked.sources, &[diag], format);
+                } else {
+                    anstream::eprintln!("{ERROR}error:{ERROR:#} {}", fail.message);
+                }
+                println!(
+                    "note: reproduce with: noev test --seed {seed} {}",
+                    fail.name
+                );
+            }
+        }
+        let status = if failures.is_empty() { "ok" } else { "FAILED" };
+        println!(
+            "\ntest result: {status}. {passed} passed; {} failed; finished in {elapsed:.2}s",
+            failures.len()
+        );
+    }
     if failures.is_empty() {
         ExitCode::SUCCESS
     } else {
@@ -2255,6 +2699,17 @@ fn scaffold_package(
         let _ = std::fs::write(&gitignore_path, "/target\n*.o\n");
     }
 
+    let agents_path = dir.join("AGENTS.md");
+    if !agents_path.exists() {
+        let _ = std::fs::write(
+            &agents_path,
+            "# Noev\n\n\
+             - Syntax & ownership guide: `noev guide` (errors: `noev explain N001`)\n\
+             - Check & auto-fix: `noev check --message-format=json`, `noev check --fix`\n\
+             - Test: `noev test --message-format=json` (doc-tests: `noev test --doc`)\n",
+        );
+    }
+
     let kind = if lib { "library" } else { "binary" };
     anstream::eprintln!(
         "{NOTE}Created{NOTE:#} {kind} package `{pkg_name}` in `{}`",
@@ -2264,6 +2719,10 @@ fn scaffold_package(
 }
 
 fn expand_source(checked: &Checked) {
+    print!("{}", expand_source_to_string(checked));
+}
+
+pub(crate) fn expand_source_to_string(checked: &Checked) -> String {
     use noev_syntax::Span;
     use noev_syntax::ast::{ExprId, ExprKind, ExternKind, TestKind};
     use std::collections::HashSet;
@@ -2288,6 +2747,7 @@ fn expand_source(checked: &Checked) {
         .filter(|f| f.name.ends_with(".nv"))
         .collect();
     let multi = files.len() > 1;
+    let mut rendered = String::new();
     for file in files {
         let file_start = file.start;
         let file_end = file.start + file.text.len() as u32;
@@ -2354,13 +2814,14 @@ fn expand_source(checked: &Checked) {
             out.insert_str(pos, text);
         }
         if multi {
-            println!("// === {} ===", file.name);
+            rendered.push_str(&format!("// === {} ===\n", file.name));
         }
-        print!("{out}");
+        rendered.push_str(&out);
         if !out.ends_with('\n') {
-            println!();
+            rendered.push('\n');
         }
     }
+    rendered
 }
 
 fn collect_nv_files(root: &Path, out: &mut Vec<PathBuf>) {

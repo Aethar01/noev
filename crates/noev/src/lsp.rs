@@ -495,10 +495,14 @@ impl Document {
         let errors = |d: &[noev_syntax::Diagnostic]| {
             d.iter().any(|d| d.severity == noev_syntax::Severity::Error)
         };
-        if !errors(&found) && !errors(&type_errors) {
+        if !errors(&found) {
             reversible = Some(noev_sema::reversibility(&ast, &typed));
-            found.extend(noev_sema::check_ownership(&ast, &typed));
-            if !errors(&found) {
+            found.extend(noev_sema::check_ownership_ignoring(
+                &ast,
+                &typed,
+                &type_errors,
+            ));
+            if !errors(&found) && !errors(&type_errors) {
                 let (info, warnings) = noev_sema::check_circuits(&ast, &typed);
                 found.extend(warnings);
                 circuits = Some(info);
