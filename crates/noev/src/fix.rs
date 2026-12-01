@@ -63,10 +63,14 @@ pub fn apply_in_memory(
         let mut accepted: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
         let mut last_end = 0usize;
         for edit in edits {
-            // Allow pure insertions at the same position only if deduplicated above;
-            // reject overlapping spans or duplicate insertions at an already-edited point.
+            // Reject overlapping spans, duplicate insertions at the same offset, and pure
+            // insertions sitting right on the end boundary of a replacement edit (the next
+            // `--fix` pass will re-check and place the insertion cleanly).
             if let Some(prev) = accepted.last() {
-                if edit.0 < last_end || (edit.0 == prev.0 && edit.1 == prev.1) {
+                if edit.0 < last_end
+                    || (edit.0 == prev.0 && edit.1 == prev.1)
+                    || (prev.0 < prev.1 && edit.0 == edit.1 && edit.0 == last_end)
+                {
                     continue;
                 }
             }

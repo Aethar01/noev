@@ -9,12 +9,13 @@ Read this once instead of guessing from Rust, Python, or Qiskit.
 | --- | --- | --- |
 | `&x`, `&mut x`, `&T`, `&mut T` | `ref x`, `mut x`, `ref T`, `mut T` | References auto-deref; there is no `*` |
 | `fn f(self)` / `fn f(&self)` | `fn f(mv self)` / `fn f(ref self)` / `fn f(mut self)` | Bare `self` is invalid; always specify `ref`, `mut`, or `mv` |
-| Implicit move | `mv x` | Every ownership move is written `mv` (`N001`) |
+| Implicit move | `mv x` | Every ownership move is written `mv` (`N001`), including `mv self` method calls (`mv q.measure()`, `mv h.finish()`) |
 | `&&`, `\|\|`, `!cond` | `and`, `or`, `not cond` | Bitwise ops are `&`, `\|`, `^`, `~`; `!` is only for `ctrl !a` |
-| `x as Float` | `Float(x)` | Lossy conversions are methods (`f.round()`, `f.floor()`) |
+| `x as Float` / `x as Int` | `Float(x)` / `Int(x)` | `Bit -> Int` is `Int(b)` (and `Float(Int(b))` for `Float`); lossy float->int conversions are `.round()`, `.floor()` |
 | `impl S { fn f(&mut self) {} }` | Put methods inside `struct S { ... }` | `impl Trait for Type` is for traits only; use `where R == C { fn ... }` or `where T == Qubit` inside `struct`/`enum` for specialized methods |
 | `fn f<'a>(x: &'a T) -> &'a T` | `fn f(x: ref T) -> ref[x] T` | Place-based borrows; no lifetime parameters or HRTB |
 | `use crate::foo` | `use pkg::foo` | Package root is `pkg` (not `crate`) |
+| `#[test] fn f()` / `@test fn f()` | `test fn f()` | Expected failure: `test(fail) fn f()` or `test(fail = "msg") fn f()` |
 | `cx(a, b)`, `ccx(a, b, c)`, `cz(a, b)` | `ctrl a { b.x() }`, `ctrl a, b { c.x() }`, `ctrl a { b.z() }` | Negative control: `ctrl !a { b.x() }` |
 | `println!("x = {}", x)` | `print("x = {x}")` | No `!` macros; `{expr:spec}` string interpolation |
 | `;` at end of every line | Optional | Newlines terminate statements |
@@ -32,9 +33,9 @@ Read this once instead of guessing from Rust, Python, or Qiskit.
 - **Implicit lending**: `ref` can always be omitted; `mut` can be omitted for pure quantum values (`h(q)` or `q.h()`), while classical mutations must write `mut` (`bump(mut n)`, `N016`). Both method (`q.h()`) and free-function (`h(q)` / `h(mut q)`) forms are valid.
 - **Quantum literals & operations**:
   - Kets (allocate qubits): `|0>`, `|1>`, `|+>`, `|->`, `|(+i)>`, `|(-i)>`, multi-qubit `|01+>`, computed `|0{b}>`, arrays `[|0>; N]`
-  - Bras (measurement test → `Bool`, consumes via `mv`): `<1| mv q`, `<+| mv q`, `<bell()| mv pair`
+  - Bras (measurement test → `Bool`, consumes via `mv`): `<0| mv q`, `<1| mv q`, `<+| mv q`, `<-| mv q`, `<bell()| mv pair`
   - Expectations & amplitudes: `<prep()| obs |prep()> -> Float`, `<phi()|psi()> -> Complex`, `<phi()| obs |psi()> -> Complex` (optional `within eps`)
-  - Complex literals: `1.0 + 2.0i`, `Complex::polar(r, theta)`
+  - Complex values: `1.0 + 2.0i`, `Complex(re)`, `Complex::polar(r, theta)`; methods `.re()`, `.im()`, `.abs()`, `.arg()`, `.conj()`, `.exp()`, `.sqrt()` (methods, not fields)
   - Const-size array ops: `split::<K>(mv r) -> ([T; K], [T; N - K])`, `concat(mv a, mv b) -> [T; N + M]`
 
 ## 3. Core Intrinsics & Gates (In Prelude)
@@ -47,7 +48,7 @@ Read this once instead of guessing from Rust, Python, or Qiskit.
   - `mv q.measure_in(Basis::X) -> Bit` (`Basis::{X, Y, Z}`) — consumes in Pauli basis
   - `q.measure_reset() -> Bit` — measures and resets to `|0>` without consuming
   - `q.reset()` — resets to `|0>` (irreversible)
-  - `mv q.discard()` — resets and releases (safe, irreversible)
+  - `mv q.discard()` — resets and releases a single `Qubit` (safe, irreversible; for `[Qubit; N]`, use `let _ = mv r.measure()`)
   - `unsafe { mv q.release() }` — releases assuming `|0>` (checked on simulator)
 - **Control & reversibility**:
   - `ctrl a, !b { target.x() }` — positive (`a`) and negative (`!b`) quantum controls
@@ -55,14 +56,14 @@ Read this once instead of guessing from Rust, Python, or Qiskit.
   - `adj f(q)` / `adj q.s()` / `adj { ... }` — inverse (adjoint) of reversible operations
   - `with { let a = |0>; ... } do { ... }` — compute, use, and automatically uncompute + release `a`
 - **Observables**: `I()`, `X(i)`, `Y(i)`, `Z(i)` combined with `+`, `-`, `*`, scalar `Float * obs`
-- **Sampling**: `sample n { ... } -> Distribution<T>` (methods: `.shots()`, `.count(v)`, `.prob(v)`, `.len()`, `.outcomes()`, `.combine(other)`)
+- **Sampling**: `sample n { ... } -> Distribution<T>` (methods: `.shots()`, `.count(v)`, `.probability(v)`, `.most_likely()`, `.len()`, `.outcomes()`, `.combine(other)`)
 - **Output & assertions**: `print(...)`, `eprint(...)`, `assert cond`, `assert cond, "msg {val}"`
 - **Built-in enums & constants**: `Option<T>::{Some(T), None}`, `Result<T, E>::{Ok(T), Err(E)}`, `?` operator, `Float::{PI, TAU, E}`
 
 ## 4. Standard Library Modules (`use std::...`)
 
 - `std::quantum`: `Oracle<N>`, `Ansatz<N, P>`, `Hamiltonian`, `prepare_ansatz`, `vqe_energy`, `uniform`, `qft`, `iqft`, `phase_oracle`, `grover_diffuse`, `grover_search`, `QInt<N>`
-- `std::testing`: `assert_approx(a, b, eps)`, `assert_complex_approx(a, b, eps)`, `assert_state_close(actual, expected, eps)`, `assert_unitary_close(actual, expected, eps)`
+- `std::testing`: `assert_approx(a, b, eps)`, `assert_complex_approx(a, b, eps)`, `assert_state_close(actual, expected, eps)` (pair with `std::debug::amplitudes`), `assert_unitary_close(actual, expected, eps)`
 - `std::debug`: `amplitudes(r) -> [Complex; 2^N]` (simulator-only statevector inspection)
 - `std::observables`: `P(i, bit)`, `PX(i, bit)`
 - `std::fourier`: `fft(x)`, `ifft(x)`
@@ -115,7 +116,7 @@ fn bell_pair() -> (Bit, Bit) {
 
 fn main() {
     let dist = sample 1000 { bell_pair() }
-    print("p(00) = {dist.prob((0, 0)):.3}, p(11) = {dist.prob((1, 1)):.3}")
+    print("p(00) = {dist.probability((0, 0)):.3}, p(11) = {dist.probability((1, 1)):.3}")
 }
 ```
 
@@ -156,9 +157,15 @@ struct Matrix<const R: Int, const C: Int> {
 
 struct Holder<T> {
     value: T
-    where T == Qubit { rev fn flip(mut self) { self.value.x() } }
+    where T == Qubit {
+        rev fn flip(mut self) { self.value.x() }
+        fn measure_inner(mv self) -> Bit { mv self.value.measure() }
+    }
     where T: Copy { fn get(ref self) -> T { self.value } }
 }
+// Calling a `mv self` method always requires `mv`, including inside `assert`:
+//   let h = Holder { value: |1> }
+//   assert mv h.measure_inner() == 1
 ```
 Free functions with `where` must declare their generic parameters in `<...>`, e.g.
 `fn dot<const A: Int, const B: Int>(a: [Float; A], b: [Float; B]) -> Float where A == B { ... }`.
@@ -208,7 +215,7 @@ test fn bell_state_exact() {
 ## 7. CLI Workflow for Tooling and Agents
 
 ```bash
-noev check --message-format=json file.nv   # structured diagnostics + machine-applicable edits
+noev check --message-format=json file.nv   # NDJSON diagnostics + edits (empty stdout + exit 0 when clean)
 noev check --fix file.nv                   # auto-apply unambiguous fixes (mv, mut, imports, ...)
 noev check - < file.nv                     # check from stdin
 noev run -e 'print(1 + 2)'                 # run inline snippet (auto-wraps in main)

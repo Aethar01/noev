@@ -4378,8 +4378,36 @@ impl<'a> Checker<'a> {
                     self.field_visible(id, index, expr.span);
                     return self.t.types.structs[id.index()].fields[index].1;
                 }
-                let message = format!("{} has no field `{}`", self.show(ty), self.name(name));
-                self.error(expr.span, message);
+                let field_name = self.name(name).to_string();
+                let is_zero_arg_method = prelude::method(&mut self.t.types, ty, &field_name)
+                    .is_some_and(|(_, sig)| sig.receiver.is_some() && sig.params.is_empty());
+                let complex_alias = if matches!(self.t.types.kind(ty), TyKind::Complex | TyKind::C32)
+                {
+                    match field_name.as_str() {
+                        "real" => Some("re"),
+                        "imag" => Some("im"),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let message = format!("{} has no field `{field_name}`", self.show(ty));
+                let d = self.error(expr.span, message);
+                if is_zero_arg_method {
+                    d.help = Some(format!(
+                        "`{field_name}` is a method, not a field — call it as `.{field_name}()`"
+                    ));
+                    d.push_suggestion(
+                        format!("call method `.{field_name}()`"),
+                        Applicability::MachineApplicable,
+                        Span::new(expr.span.end, expr.span.end),
+                        "()",
+                    );
+                } else if let Some(method) = complex_alias {
+                    d.help = Some(format!(
+                        "`Complex` exposes real and imaginary parts as methods: `.{method}()`"
+                    ));
+                }
                 Ty::ERROR
             }
             ExprKind::TupleIndex { base, index } => {
@@ -7360,6 +7388,16 @@ impl<'a> Checker<'a> {
             let message = format!("{} has no method `{mname}`", self.show(base));
             let prior_help = if base == Ty::QUBIT {
                 Self::quantum_prior_help(&mname)
+            } else if mname == "discard"
+                && matches!(
+                    self.t.types.kind(base),
+                    TyKind::Array(elem, _) | TyKind::SizedArray(elem, _) if *elem == Ty::QUBIT
+                )
+            {
+                Some("`discard()` is defined on a single `Qubit`; to consume a `[Qubit; N]` register, use `let _ = mv r.measure()`")
+            } else if mname == "prob" && matches!(self.t.types.kind(base), TyKind::Distribution(_))
+            {
+                Some("use `.probability(v)` on `Distribution<T>`")
             } else {
                 None
             };
@@ -7557,6 +7595,8 @@ impl<'a> Checker<'a> {
             );
             let help = if from.is_float() && target.is_integer() {
                 Some("say how to round: `x.trunc()`, `x.round()`, `x.floor()` or `x.ceil()`".into())
+            } else if from == Ty::BIT && target.is_float() {
+                Some("convert `Bit` to `Int` first: `Float(Int(x))`".into())
             } else if from.is_complex() {
                 Some("say which real number: `z.re()`, `z.im()` or `z.abs()`".into())
             } else if from.is_integer() && target.width().is_some() {

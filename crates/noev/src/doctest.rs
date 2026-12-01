@@ -28,6 +28,8 @@ pub struct DocTest {
     pub source: String,
     /// Names of the test functions generated/declared by this doc-test (so only they run).
     pub entry_tests: Vec<String>,
+    /// Parse errors in the host file that prevented clean extraction.
+    pub host_parse_errors: Vec<String>,
 }
 
 /// Extracts non-test top-level `use` lines and item definitions from `text` so doc-tests in a
@@ -36,24 +38,27 @@ struct HostContext {
     uses: Vec<String>,
     items_with_main: Vec<String>,
     items_without_main: Vec<String>,
+    parse_errors: Vec<String>,
 }
 
-fn extract_host_context(text: &str) -> HostContext {
+fn extract_host_context(file: &Path, text: &str) -> HostContext {
     let parsed = noev_syntax::parse(text);
     let mut uses = Vec::new();
     let mut items_with_main = Vec::new();
     let mut items_without_main = Vec::new();
+    let mut parse_errors = Vec::new();
+    let mut error_spans = Vec::new();
 
-    if parsed
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == noev_syntax::Severity::Error)
-    {
-        return HostContext {
-            uses,
-            items_with_main,
-            items_without_main,
-        };
+    for d in &parsed.diagnostics {
+        if d.severity == noev_syntax::Severity::Error {
+            let line = text[..d.span.start.min(text.len() as u32) as usize]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+                + 1;
+            parse_errors.push(format!("{}:{line}: {}", file.display(), d.message));
+            error_spans.push(d.span);
+        }
     }
 
     let ast = &parsed.ast;
@@ -62,6 +67,12 @@ fn extract_host_context(text: &str) -> HostContext {
         let start = item.span.start as usize;
         let end = item.span.end as usize;
         if end > text.len() || start >= end {
+            continue;
+        }
+        if error_spans
+            .iter()
+            .any(|e| (e.start as usize) < end && (e.end as usize) >= start)
+        {
             continue;
         }
         let slice = text[start..end].trim();
@@ -91,12 +102,13 @@ fn extract_host_context(text: &str) -> HostContext {
         uses,
         items_with_main,
         items_without_main,
+        parse_errors,
     }
 }
 
 /// Extracts all fenced Noev doc-tests from `///` comment blocks in `text`.
 pub fn extract_from_source(file: &Path, text: &str) -> Vec<DocTest> {
-    let host = extract_host_context(text);
+    let host = extract_host_context(file, text);
     let mut out = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     let stem = file
@@ -152,6 +164,7 @@ pub fn extract_from_source(file: &Path, text: &str) -> Vec<DocTest> {
                         mode,
                         source,
                         entry_tests,
+                        host_parse_errors: host.parse_errors.clone(),
                     });
                 }
             } else {
@@ -485,6 +498,15 @@ fn run_one_doctest(
 ) -> DocTestOutcome {
     if dt.mode == DocTestMode::Ignore {
         return DocTestOutcome::Ignored;
+    }
+    if !dt.host_parse_errors.is_empty() {
+        return DocTestOutcome::Failed {
+            message: Some(format!(
+                "host file has syntax errors:\n  {}",
+                dt.host_parse_errors.join("\n  ")
+            )),
+            diagnostics: None,
+        };
     }
     let virtual_name = format!("{} (doc line {})", dt.file.display(), dt.line);
     let loaded = match package::load_inline(&virtual_name, dt.source.clone()) {

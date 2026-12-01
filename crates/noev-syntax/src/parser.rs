@@ -306,10 +306,14 @@ impl Parser<'_> {
             if self.at(TokenKind::Eof) {
                 break;
             }
+            if self.at(TokenKind::Error) {
+                self.bump();
+                continue;
+            }
             match self.item() {
                 Some(item) => self.ast.push_to(item),
                 None => {
-                    self.expected("an item (`fn`, `struct`, `trait` or `impl`)");
+                    self.expected("an item (`fn`, `test fn`, `struct`, `enum`, `trait`, `impl` or `use`)");
                     self.recover_item();
                 }
             }

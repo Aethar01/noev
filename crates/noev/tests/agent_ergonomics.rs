@@ -479,3 +479,107 @@ fn mcp_server_handles_initialize_list_and_tools() {
         true
     );
 }
+
+#[test]
+fn check_fix_rewrites_test_attributes_and_missing_imports_together() {
+    let dir = temp_dir("fix_test_attr");
+    let file = dir.join("attrs.nv");
+    fs::write(
+        &file,
+        "#[test]\nfn first() {\n    let x = 0\n    x = 1\n    let ok = true && !false\n    let q = |1>\n    let b = q.measure()\n    assert ok\n    assert b == 1\n    assert_approx(Float(x), 1.0, 1e-9)\n}\n\n@test\nfn second() {\n    assert true\n}\n",
+    )
+    .unwrap();
+
+    let out = noev()
+        .args(["check", "--fix", file.to_str().unwrap()])
+        .output()
+        .expect("noev check --fix");
+    assert!(
+        out.status.success(),
+        "stderr: {}\nfile:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        fs::read_to_string(&file).unwrap()
+    );
+    let fixed = fs::read_to_string(&file).unwrap();
+    assert!(fixed.contains("use std::testing::assert_approx"), "fixed:\n{fixed}");
+    assert!(fixed.contains("test fn first()"), "fixed:\n{fixed}");
+    assert!(fixed.contains("test fn second()"), "fixed:\n{fixed}");
+    assert!(fixed.contains("let mut x = 0"), "fixed:\n{fixed}");
+    assert!(fixed.contains("mv q.measure()"), "fixed:\n{fixed}");
+
+    let test_out = noev()
+        .args(["test", "--seed", "42", file.to_str().unwrap()])
+        .output()
+        .expect("noev test");
+    assert!(
+        test_out.status.success(),
+        "test failed:\n{}\n{}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn doctest_surfaces_host_file_parse_errors() {
+    let dir = temp_dir("doctest_host_err");
+    let file = dir.join("broken.nv");
+    fs::write(
+        &file,
+        "/// ```noev\n/// assert flip() == 1\n/// ```\npub fn flip() -> Bit {\n    let q = |1>\n    mv q.measure()\n}\n\n@test\nfn broken_test() {\n    assert true\n}\n",
+    )
+    .unwrap();
+
+    let out = noev()
+        .args(["test", "--doc", "--message-format=json", file.to_str().unwrap()])
+        .output()
+        .expect("noev test --doc");
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("host file has syntax errors") && stdout.contains("Noev uses `test fn`"),
+        "expected host parse error to be surfaced, got:\n{stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn syntax_guide_code_blocks_all_check_cleanly() {
+    let guide_out = noev().arg("guide").output().expect("noev guide");
+    assert!(guide_out.status.success());
+    let guide = String::from_utf8_lossy(&guide_out.stdout);
+    let mut blocks = Vec::new();
+    let mut rest = guide.as_ref();
+    while let Some(start) = rest.find("```noev\n") {
+        let after = &rest[start + "```noev\n".len()..];
+        let Some(end) = after.find("```") else { break };
+        blocks.push(&after[..end]);
+        rest = &after[end + 3..];
+    }
+    assert!(blocks.len() >= 5, "expected >= 5 code blocks in guide");
+    for (idx, block) in blocks.iter().enumerate() {
+        let mut child = noev()
+            .args(["check", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn noev check -");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(block.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "guide block {} failed `noev check -`:\n{}\nstderr:\n{}",
+            idx + 1,
+            block,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

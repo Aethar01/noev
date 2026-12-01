@@ -5,7 +5,7 @@
 //! do not end a statement, following `spec/grammar.md` (Line breaks), which needs the token
 //! on each side and the enclosing bracket.
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Applicability, Diagnostic};
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
 
@@ -28,6 +28,11 @@ pub fn lex_at(source: &str, base: u32) -> Lexed {
         }
         for diagnostic in &mut lexed.diagnostics {
             diagnostic.span = shift(diagnostic.span);
+            for suggestion in &mut diagnostic.suggestions {
+                for edit in &mut suggestion.edits {
+                    edit.span = shift(edit.span);
+                }
+            }
         }
     }
     lexed
@@ -72,6 +77,31 @@ impl Lexer<'_> {
 
     fn peek(&self, offset: usize) -> u8 {
         self.bytes.get(self.pos + offset).copied().unwrap_or(0)
+    }
+
+    fn starts_with(&self, prefix: &[u8]) -> bool {
+        self.bytes[self.pos..].starts_with(prefix)
+    }
+
+    /// If `from` is followed by whitespace/newlines and then `fn` (or `pub`/`rev`/`circuit`/`unsafe`
+    /// before `fn`), returns the byte offset of that keyword so `@test\nfn` can be replaced with
+    /// `test fn`.
+    fn consume_ws_before_fn(&self, from: usize) -> Option<usize> {
+        let mut i = from;
+        while i < self.bytes.len() && matches!(self.bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+        if i == from {
+            return None;
+        }
+        let rest = &self.bytes[i..];
+        for kw in [b"fn".as_slice(), b"rev", b"circuit", b"unsafe"] {
+            let next = rest.get(kw.len()).copied().unwrap_or(0);
+            if rest.starts_with(kw) && !(next.is_ascii_alphanumeric() || next == b'_') {
+                return Some(i);
+            }
+        }
+        None
     }
 
     fn push(&mut self, kind: TokenKind, start: usize) {
@@ -357,6 +387,51 @@ impl Lexer<'_> {
                 } else {
                     self.error(start, "unexpected character");
                 }
+                return self.push(Error, start);
+            }
+            (b'@', ..)
+                if self.starts_with(b"@test")
+                    && !(self.peek(5).is_ascii_alphanumeric() || self.peek(5) == b'_') =>
+            {
+                self.pos += 5;
+                let span = Span::new(start as u32, self.pos as u32);
+                let fix_end = self.consume_ws_before_fn(self.pos);
+                let (fix_span, replacement) = if let Some(end) = fix_end {
+                    (Span::new(start as u32, end as u32), "test ")
+                } else {
+                    (span, "test")
+                };
+                self.diagnostics.push(
+                    Diagnostic::error(span, "Noev uses `test fn` instead of `@test`")
+                        .with_help("write `test fn name() { ... }` (or `test(fail) fn ...`)")
+                        .with_suggestion(
+                            "replace `@test` with `test`",
+                            Applicability::MachineApplicable,
+                            fix_span,
+                            replacement,
+                        ),
+                );
+                return self.push(Error, start);
+            }
+            (b'#', b'[', ..) if self.starts_with(b"#[test]") => {
+                self.pos += 7;
+                let span = Span::new(start as u32, self.pos as u32);
+                let fix_end = self.consume_ws_before_fn(self.pos);
+                let (fix_span, replacement) = if let Some(end) = fix_end {
+                    (Span::new(start as u32, end as u32), "test ")
+                } else {
+                    (span, "test")
+                };
+                self.diagnostics.push(
+                    Diagnostic::error(span, "Noev uses `test fn` instead of `#[test]`")
+                        .with_help("write `test fn name() { ... }` (or `test(fail) fn ...`)")
+                        .with_suggestion(
+                            "replace `#[test]` with `test`",
+                            Applicability::MachineApplicable,
+                            fix_span,
+                            replacement,
+                        ),
+                );
                 return self.push(Error, start);
             }
             _ => {

@@ -149,7 +149,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "noev_explain",
-            "description": "Explain a Noev ownership error code (`N001`–`N024`) or topic (`ownership`, `borrowing`, `reversibility`, `circuits`, `kets`, `testing`, `rust-diff`, `list`).",
+            "description": "Explain a Noev ownership error code (`N001`–`N024`) or topic (`ownership`, `borrowing`, `reversibility`, `circuits`, `kets`, `where`, `testing`, `rust-diff`, `list`).",
             "inputSchema": {
                 "type": "object",
                 "required": ["topic"],
